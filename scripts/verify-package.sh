@@ -9,19 +9,13 @@ for resource in \
     usr/bin/cutefish-compositor \
     usr/bin/cutefish-crystal-glass-settings \
     usr/bin/cutefish-screenshot \
-    usr/libexec/cutefish-crystal-glass-native \
-    usr/share/chromium/extensions/cutefish-crystal-glass \
-    etc/chromium/native-messaging-hosts/org.cutefish.crystal_glass.json \
-    usr/share/cutefish-crystal-glass/chromium-extension/manifest.json \
-    usr/share/cutefish-crystal-glass/chromium-extension/background.js \
-    usr/share/cutefish-crystal-glass/chromium-extension/content.js \
     usr/share/applications/org.cutefish.CrystalGlass.Settings.desktop \
     usr/share/dbus-1/interfaces/org.cutefish.CrystalGlass.xml \
     usr/share/icons/hicolor/scalable/apps/crystal-glass.svg; do
     grep -Fx "./${resource}" <<< "$contents" > /dev/null
 done
 dependencies=$(dpkg-deb -f "$package" Depends)
-[[ -n "$dependencies" && "$dependencies" == *cutefish-toolkit* && "$dependencies" == *libpipewire* && "$dependencies" == *python3* && "$dependencies" == *libglib2.0-bin* ]]
+[[ -n "$dependencies" && "$dependencies" == *cutefish-toolkit* && "$dependencies" == *libpipewire* ]]
 if grep -E '(^|, )[a-z0-9.+-]+-dev([ ,(]|$)' <<< "$dependencies"; then
     echo 'Unexpected development dependency in runtime package' >&2
     exit 1

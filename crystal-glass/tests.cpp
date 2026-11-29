@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "settings.h"
-#include "browser_regions.h"
 #include "base/event_loop.h"
 #include "scene/scene.h"
 #include "scene/surface_node.h"
@@ -116,47 +115,6 @@ int main(int argc, char **argv) {
         check(!node->selectiveGlass() && !child->selectiveGlass(), "live selective mode disable");
         check(s.update("{\"backgroundOnly\":true}"), "selective mode switch");
         check(node->selectiveGlass(), "live selective mode enable");
-        auto &browser = crystal::BrowserRegions::instance();
-        browser.window(99, "chromium", "YouTube test - Chromium", {640,480});
-        auto report = crystal::Value::object({{"key", "test.window"}, {"title", "YouTube test"}, {"focused", false},
-            {"capturedAt", std::chrono::duration<double,std::milli>(std::chrono::system_clock::now().time_since_epoch()).count()},
-            {"zoom", 1}, {"width", 640}, {"height", 400}, {"outerWidth", 640}, {"outerHeight", 480},
-            {"backgrounds", crystal::Value::Array{crystal::Value::Array{0,0,640,400}}},
-            {"protected", crystal::Value::Array{crystal::Value::Array{20,30,200,100}}}});
-        check(browser.update(report.serialize()), "browser DOM report accepted");
-        check(browser.transparent(99).contains(base::Point(10,90)), "DOM background mapped below toolbar");
-        check(!browser.transparent(99).contains(base::Point(30,120)), "media and text excluded regardless of colour");
-        check(!browser.transparent(99).contains(base::Point(10,10)), "browser chrome stays opaque");
-        report.insert("text", crystal::Value::Array{crystal::Value::Array{10,10,40,20,15,15,15,225,225,225}});
-        check(browser.update(report.serialize()), "text colour geometry accepted");
-        check(!browser.text(99).empty() && !browser.transparent(99).contains(base::Point(15,95)),
-              "text draw regions separated from uniform background");
-        auto badText = report;
-        badText.insert("text", crystal::Value::Array{crystal::Value::Array{10,10,40,20,999,15,15,225,225,225}});
-        check(!browser.update(badText.serialize()) && browser.text(99).empty(), "invalid text colour rejects and clears all regions");
-        check(browser.update(report.serialize()), "text geometry recovers");
-        auto invalid = report; invalid.insert("width", 300);
-        check(!browser.update(invalid.serialize()) && browser.transparent(99).isEmpty(), "bad geometry fails opaque");
-        check(browser.update(report.serialize()), "browser geometry recovers");
-        browser.window(100, "chromium", "YouTube test - Chromium", {640,480});
-        check(!browser.update(report.serialize()) && browser.transparent(99).isEmpty(), "ambiguous titles fail opaque");
-        browser.remove(100); check(browser.update(report.serialize()), "unique title recovers");
-        browser.expire(crystal::BrowserRegions::Clock::now()+std::chrono::seconds(2));
-        check(browser.transparent(99).isEmpty(), "expired DOM geometry fails opaque");
-        check(browser.update(report.serialize()), "heartbeat recovery");
-        browser.clear("test.window"); check(browser.transparent(99).isEmpty(), "tab invalidation fails opaque");
-        auto stale = report; stale.insert("capturedAt", 1);
-        check(!browser.update(stale.serialize()), "queued stale geometry rejected");
-        browser.remove(99);
-        browser.window(101, "chromium", "CSD test - Chromium", {1000,700}, false, {16,10,968,658});
-        auto csd = report; csd.insert("title", "CSD test"); csd.insert("outerWidth",1000); csd.insert("outerHeight",700);
-        csd.insert("width",968); csd.insert("height",571);
-        csd.insert("backgrounds",crystal::Value::Array{crystal::Value::Array{0,0,968,571}});
-        check(browser.update(csd.serialize()), "CSD browser geometry accepted");
-        check(browser.transparent(101).contains(base::Point(17,98)), "CSD shadow and toolbar offset mapped");
-        check(!browser.transparent(101).contains(base::Point(5,100)), "CSD side shadow not treated as viewport");
-        check(!browser.transparent(101).contains(base::Point(17,90)), "CSD toolbar stays opaque");
-        browser.remove(101);
         // Pixel check uses the exact surfaceless EGL path retained by remote.patch.
         auto renderer = render::EglRenderer::createSurfaceless(); check(bool(renderer), "surfaceless EGL");
         auto target = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), {128,128});
@@ -244,51 +202,6 @@ int main(int argc, char **argv) {
         check(!render::isYuvVideoFormat(DRM_FORMAT_ARGB8888)
               && !render::isYuvVideoFormat(DRM_FORMAT_XRGB2101010),
               "accelerated RGB application buffers are not mistaken for video");
-        // Explicit browser regions must preserve gray content even at 100%.
-        painted.setForcedGlass({0,0,64,64}, 0, plain, 0, true);
-        painted.setBrowserBackground(true, base::Region(base::Rect(0,0,32,64)));
-        renderer->clear({0,0,1,1}); painted.render(*renderer);
-        auto browserBackground = read(20,40), browserMedia = read(45,40);
-        check(browserBackground[0] < 3 && browserBackground[2] > 250, "DOM background fully transparent at 100 percent");
-        check(std::abs(int(browserMedia[0])-int(browserMedia[2])) < 3 && browserMedia[0] > 150,
-              "gray DOM image pixels remain exact and opaque at 100 percent");
-        painted.setBrowserBackground(true, {});
-        renderer->clear({0,0,1,1}); painted.render(*renderer); browserMedia = read(20,40);
-        check(std::abs(int(browserMedia[0])-int(browserMedia[2])) < 3,
-              "missing browser report keeps every pixel opaque");
-        const auto checkTextMatte = [&](render::Texture *upload) {
-          for (bool light : {false,true}) {
-            const int bg=light?240:15, fg=light?30:225, aa=light?135:120;
-            auto textPixels = pixels;
-            for (int y=0; y<64; ++y) for (int x=0; x<64; ++x) {
-                auto *p = textPixels.data()+(y*64+x)*4;
-                p[0]=p[1]=p[2]=x==12 ? fg : x==16 ? aa : bg;
-                if (x==20) { p[0]=255; p[1]=p[2]=0; }
-            }
-            check(renderer->updateTexture(upload, textPixels.data(), 256, render::PixelFormat::Rgba8888), "text matte upload");
-            const render::CrystalTextColors colors{{bg/255.f,bg/255.f,bg/255.f},{fg/255.f,fg/255.f,fg/255.f}};
-            painted.setBrowserBackground(true, base::Region(base::Rect(32,0,32,64)), {{{0,0,32,64},colors}});
-            painted.setForcedGlass({0,0,64,64}, 0, plain, 0, true);
-            renderer->clear({0,0,1,1}); painted.render(*renderer);
-            auto gap=read(4,40), ink=read(12,40), edge=read(16,40), unknown=read(20,40);
-            check(gap[0]<3 && gap[2]>250, "text line background removed without black rectangle");
-            check(std::abs(int(ink[0])-fg)<3 && std::abs(int(ink[2])-fg)<3, "solid glyph keeps original grey foreground");
-            check(std::abs(int(edge[0])-(light?15:112))<4 && std::abs(int(edge[2])-(light?143:240))<4,
-                  "antialiased glyph edge unmatts correctly over blue backdrop");
-            check(unknown[0]>250 && unknown[1]<3 && unknown[2]<3, "unexpected colour inside text rectangle stays original");
-            painted.setForcedGlass({0,0,64,64}, 0, plain, 1, true);
-            renderer->clear({0,0,1,1}); painted.render(*renderer); edge=read(16,40); gap=read(4,40);
-            check(std::abs(int(edge[0])-aa)<3 && std::abs(int(gap[0])-bg)<3,
-                  "zero transparency exactly reconstructs client pixels");
-            check(!renderer->crystalText && renderer->crystalBackgroundOpacity==1, "text shader state restored");
-            painted.setBrowserBackground(false, {});
-            painted.setForcedGlass({0,0,64,64}, 0, plain, .5f, true);
-            check(renderer->updateTexture(upload, pixels.data(), 256, render::PixelFormat::Rgba8888), "restore original media pixels");
-          }
-        };
-        checkTextMatte(painted.texture());
-        painted.setBrowserBackground(false, {});
-        painted.setForcedGlass({0,0,64,64}, 0, plain, .5f, true);
         // Use a real external EGLImage: all DMA-BUF imports use this sampler,
         // including full application windows, so skipping it broke gray backgrounds.
         auto source = painted.takeTexture();
@@ -318,8 +231,6 @@ int main(int argc, char **argv) {
         auto videoGray = read(30,40);
         check(std::abs(int(videoGray[0]) - int(videoGray[2])) < 3,
               "identified separate video stays opaque even when grey");
-        external->videoContent = false;
-        checkTextMatte(source.get());
         renderer->endFrame();
         painted.setTexture({}); external.reset(); source.reset(); renderer->releaseTarget(target.get());
         std::cout << "Crystal Glass: configuration, live window policy, damage, subsurfaces and EGL pixels passed\n";

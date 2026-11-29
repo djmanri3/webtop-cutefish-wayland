@@ -34,24 +34,23 @@ try:
     assert json.loads(config.read_text())['backgroundOnly'] is False
     assert call('UpdateSettings', '{"backgroundOnly":1}') == '(false,)'
     assert call('UpdateSettings', '{"backgroundOnly":true}') == '(true,)'
-    assert call('UpdateSettings', '{"chromiumIntegration":false}') == '(true,)'
-    assert json.loads(config.read_text())['chromiumIntegration'] is False
-    assert call('UpdateSettings', '{"chromiumIntegration":1}') == '(false,)'
-    assert call('GetBrowserStatus').startswith("('{")
-    assert call('UpdateBrowserRegions', '{}') == '(false,)'
-    assert call('ClearBrowserRegions', '') == '(false,)'
     assert call('UpdateSettings', '{"material":false}') == '(true,)'
     assert call('Reset') == '(true,)'
     restored = json.loads(config.read_text())
-    assert restored['blur'] == 25 and restored['material'] is True and restored['backgroundOnly'] is True and restored['chromiumIntegration'] is True
+    assert restored['blur'] == 25 and restored['material'] is True and restored['backgroundOnly'] is True
     # Persistence across process restart, without reusing static state.
     assert call('UpdateSettings', '{"blur":67}') == '(true,)'
 finally:
     server.terminate()
     server.wait(timeout=10)
+legacy = json.loads(config.read_text())
+legacy['chromiumIntegration'] = True
+config.write_text(json.dumps(legacy))
 server = subprocess.Popen([binary, '--serve'], stdout=subprocess.PIPE, text=True)
 try:
     assert server.stdout.readline().strip() == 'READY'
+    assert 'chromiumIntegration' not in call('GetSettings')
+    assert call('UpdateSettings', '{"chromiumIntegration":true}') == '(false,)'
     assert '67' in call('GetSettings')
 finally:
     server.terminate()

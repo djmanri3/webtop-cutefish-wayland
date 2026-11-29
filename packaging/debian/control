@@ -38,9 +38,7 @@ Homepage: https://github.com/cutefishos/cutefish-compositor
 
 Package: cutefish-compositor
 Architecture: any
-Depends: python3,
-         libglib2.0-bin,
-         cutefish-toolkit,
+Depends: cutefish-toolkit,
          cutefish-framework,
          ${misc:Depends},
          ${shlibs:Depends}

@@ -39,8 +39,6 @@ int main(int argc, char **argv) {
     auto material = content->addChild<ui::Switch>("Material Crystal Glass");
     auto backgroundOnly = content->addChild<ui::Switch>("Fondos grises y negros; proteger contenido (aproximado)");
     backgroundOnly->setToolTip("Vuelve translúcidos los fondos grises y negros. Protege los colores, el detalle y los vídeos recibidos por separado; las zonas grises lisas de imágenes pueden verse afectadas.");
-    auto chromium = content->addChild<ui::Switch>("YouTube: proteger contenido mediante extensión");
-    chromium->setToolTip("Usa fondos identificados por la página. Si faltan datos o son ambiguos, Chromium queda opaco. Otras pestañas permanecen opacas.");
     auto presets = content->addChild<ui::Row>(); presets->setSpacing(8);
     auto bus = base::dbus::Connection::session();
     auto call = [&](const std::string &method, const std::string *json = nullptr) {
@@ -74,24 +72,17 @@ int main(int argc, char **argv) {
         auto values = text ? Value::parse(*text) : std::nullopt;
         if (!values || !valid(*values)) {
             status->setText("No se puede conectar a Crystal Glass. Comprueba que el compositor compatible está en esta sesión.");
-            enabled->setEnabled(false); material->setEnabled(false); backgroundOnly->setEnabled(false); chromium->setEnabled(false); presets->setEnabled(false);
+            enabled->setEnabled(false); material->setEnabled(false); backgroundOnly->setEnabled(false); presets->setEnabled(false);
             for (auto &[key, controls] : sliders) controls.first->setEnabled(false);
             apply->setEnabled(false); reset->setEnabled(false);
             return;
         }
         status->setText("Los cambios se aplican y guardan inmediatamente.");
-        enabled->setEnabled(true); material->setEnabled(true); backgroundOnly->setEnabled(true); chromium->setEnabled(true); presets->setEnabled(true);
+        enabled->setEnabled(true); material->setEnabled(true); backgroundOnly->setEnabled(true); presets->setEnabled(true);
         apply->setEnabled(true); reset->setEnabled(true);
         enabled->setChecked((*values)["enabled"].toBool());
         material->setChecked((*values)["material"].toBool());
         backgroundOnly->setChecked((*values)["backgroundOnly"].toBool());
-        chromium->setChecked((*values)["chromiumIntegration"].toBool());
-        if (chromium->isChecked()) {
-            auto stateText = call("GetBrowserStatus").value<std::string>();
-            auto state = stateText ? Value::parse(*stateText) : std::nullopt;
-            if (state) status->setText("YouTube: " + std::to_string((*state)["protected"].toInt())
-                + " ventanas con datos; " + std::to_string((*state)["waiting"].toInt()) + " opacas sin datos válidos.");
-        }
         for (auto &[key, controls] : sliders) {
             controls.first->setEnabled(true);
             double v = (*values)[key].toDouble();
@@ -112,7 +103,6 @@ int main(int argc, char **argv) {
     };
     enabled->onToggled = [&](bool v) { update(Value::object({{"enabled", v}})); };
     material->onToggled = [&](bool v) { update(Value::object({{"material", v}})); };
-    chromium->onToggled = [&](bool v) { update(Value::object({{"chromiumIntegration", v}})); };
     backgroundOnly->onToggled = [&](bool v) { update(Value::object({{"backgroundOnly", v}})); };
     for (const auto &p : parameters) {
         std::string key = p.key;
@@ -138,9 +128,6 @@ int main(int argc, char **argv) {
     base::dbus::Match subscription;
     if (bus) subscription = bus->subscribe({.sender = serviceName, .path = objectPath,
         .interface = serviceName, .member = "SettingsChanged"}, [&](const auto &) { refresh(); });
-    base::dbus::Match browserSubscription;
-    if (bus) browserSubscription = bus->subscribe({.sender = serviceName, .path = objectPath,
-        .interface = serviceName, .member = "BrowserRegionsChanged"}, [&](const auto &) { refresh(); });
     refresh();
     window.setContentView(std::move(root)); window.show();
     return app.run();

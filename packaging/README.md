@@ -7,11 +7,7 @@ https://github.com/cutefishos/packaging, revisión
 
 Las adaptaciones locales añaden gettext y Ninja a Build-Depends, fijan el directorio
 CMake `build`, conservan todos los destinos de instalación originales y añaden
-la aplicación nativa, extensión de Chromium y puente local incluidos por
-`crystal-glass/CMakeLists.txt`. El puente declara explícitamente sus dependencias
-`python3` y `libglib2.0-bin`; el resto se calcula mediante `dh_shlibdeps`.
-El archivo `cutefish-compositor.links` registra la extensión en el directorio
-que carga automáticamente el lanzador Debian de Chromium. El changelog
+la aplicación nativa incluida por `crystal-glass/CMakeLists.txt`. El changelog
 identifica la variante con una versión superior a 1.0-1; el nombre del paquete
 sigue siendo `cutefish-compositor` para que APT gestione la actualización.
 

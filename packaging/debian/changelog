@@ -1,19 +1,11 @@
-cutefish-compositor (1.0-1+crystalglass.6) unstable; urgency=medium
+cutefish-compositor (1.0-1+crystalglass.7) unstable; urgency=medium
 
-  * Remove opaque text backplates using DOM foreground/background colour metadata.
-  * Recompose glyph coverage in native RGB and external-texture shaders.
-  * Keep media disjoint, preserve antialiasing and validate bounded text runs.
+  * Restore the pre-YouTube compositor and three-switch settings application.
+  * Remove the browser extension, native host, DOM masks and text reconstruction.
+  * Preserve visual preferences while ignoring the retired browser switch.
+  * Keep selective grey backgrounds and the close/minimize correction.
 
- -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 22:30:00 +0100
-
-cutefish-compositor (1.0-1+crystalglass.5) unstable; urgency=medium
-
-  * Protect Chromium/YouTube media using bounded, expiring DOM geometry masks.
-  * Include a YouTube-scoped extension and session D-Bus native messaging bridge.
-  * Preserve opaque content when reports are missing, ambiguous or outdated.
-  * Handle Chromium client decorations, scrolling, page zoom and tab changes.
-
- -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 21:00:00 +0100
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 23:00:00 +0100
 
 cutefish-compositor (1.0-1+crystalglass.4) unstable; urgency=medium
 

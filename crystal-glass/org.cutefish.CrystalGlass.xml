@@ -4,10 +4,6 @@
     <method name="GetSettings"><arg name="json" type="s" direction="out"/></method>
     <method name="UpdateSettings"><arg name="json" type="s" direction="in"/><arg name="success" type="b" direction="out"/></method>
     <method name="Reset"><arg name="success" type="b" direction="out"/></method>
-    <method name="UpdateBrowserRegions"><arg name="json" type="s" direction="in"/><arg name="success" type="b" direction="out"/></method>
-    <method name="ClearBrowserRegions"><arg name="key" type="s" direction="in"/><arg name="success" type="b" direction="out"/></method>
-    <method name="GetBrowserStatus"><arg name="json" type="s" direction="out"/></method>
-    <signal name="BrowserRegionsChanged"/>
     <signal name="SettingsChanged"/>
   </interface>
 </node>

@@ -1,9 +1,0 @@
-{
-  "name": "org.cutefish.crystal_glass",
-  "description": "Local YouTube geometry bridge to Cutefish",
-  "path": "/usr/libexec/cutefish-crystal-glass-native",
-  "type": "stdio",
-  "allowed_origins": [
-    "chrome-extension://fhhplccihmngcanbokciiolfcpkdicnl/"
-  ]
-}

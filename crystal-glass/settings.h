@@ -4,7 +4,6 @@
 #include "schema.h"
 #include "base/dbus.h"
 #include "base/signal.h"
-#include "base/timer.h"
 #include "render/glass.h"
 
 namespace cutefish::crystal {
@@ -36,8 +35,6 @@ private:
     base::dbus::Connection *m_bus = nullptr;
     std::unique_ptr<base::dbus::Object> m_object;
     base::Subscription m_changed;
-    base::Subscription m_browserChanged;
-    std::unique_ptr<base::Timer> m_browserExpiry;
     bool m_named = false;
 };
 }
