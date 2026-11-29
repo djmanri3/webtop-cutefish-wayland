@@ -312,7 +312,7 @@ index fcbb6e6..ae336e6 100644
      const char *label = nullptr;
  };
 diff --git a/src/scene/surface_node.cpp b/src/scene/surface_node.cpp
-index 48d8a95..2444971 100644
+index 48d8a95..1e1843b 100644
 --- a/src/scene/surface_node.cpp
 +++ b/src/scene/surface_node.cpp
 @@ -14,6 +14,31 @@ SurfaceNode::SurfaceNode(std::string name)
@@ -347,7 +347,7 @@ index 48d8a95..2444971 100644
  void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
  {
      const bool mappingChanged = bool(m_texture) != bool(texture);
-@@ -87,13 +112,20 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -87,13 +112,49 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      if (!m_texture || absoluteGeometry.isEmpty() || (isPromotedToOverlay() && !renderer.capturing))
          return;
      if (!renderer.drawsInto(absoluteGeometry)) {
@@ -361,6 +361,35 @@ index 48d8a95..2444971 100644
 -    const float alpha = m_alpha * renderer.opacityScale;
 +    const auto *owner = forcedGlassOwner();
 +    const float savedBackgroundOpacity = renderer.crystalBackgroundOpacity;
++    if (owner && owner->m_browserManaged && selectiveGlass()) {
++        // Explicit DOM regions bypass colour/detail heuristics entirely.
++        // Unreported or expired geometry has an empty transparent region.
++        const auto bounds = base::Rect(base::Point(), absoluteGeometry.size());
++        auto content = m_contentShape ? (*m_contentShape & base::Region(bounds)) : base::Region(bounds);
++        const auto offset = absoluteGeometry.topLeft() - owner->absoluteGeometry().topLeft();
++        auto backgrounds = owner->m_browserTransparent.translated(-offset.x(), -offset.y()) & content;
++        auto foreground = content - backgrounds;
++        const auto draw = [&](const base::Region &region, float opacity) {
++            std::vector<render::Renderer::MappedRect> mapped;
++            for (const auto &rect : region) {
++                const double x = double(rect.x())/bounds.width(), y = double(rect.y())/bounds.height();
++                const double w = double(rect.width())/bounds.width(), h = double(rect.height())/bounds.height();
++                const auto start = m_textureMapping.map(base::PointF(x,y));
++                const auto right = m_textureMapping.map(base::PointF(x+w,y));
++                const auto bottom = m_textureMapping.map(base::PointF(x,y+h));
++                base::AffineTransform mapping(right.x()-start.x(), right.y()-start.y(),
++                    bottom.x()-start.x(), bottom.y()-start.y(), start.x(), start.y());
++                mapped.push_back({base::RectF(rect.translated(absoluteGeometry.topLeft())), mapping});
++            }
++            renderer.drawTextureMappedRects(m_texture.get(), mapped, opacity * m_alpha * renderer.opacityScale);
++        };
++        renderer.crystalBackgroundOpacity = 1;
++        draw(backgrounds, owner->m_forcedOpacity);
++        draw(foreground, 1);
++        renderer.crystalBackgroundOpacity = savedBackgroundOpacity;
++        if (contentAlpha() > 0) renderer.recordPresentation(m_presentationContent, absoluteGeometry);
++        return;
++    }
 +    const bool selective = selectiveGlass();
 +    renderer.crystalBackgroundOpacity = selective ? owner->m_forcedOpacity : 1.0f;
 +    // alpha() remains the conservative opacity for occlusion and scanout.
@@ -370,7 +399,7 @@ index 48d8a95..2444971 100644
      if (m_contentShape) {
          const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
          for (const auto &rect : region) {
-@@ -104,7 +136,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -104,7 +165,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      } else {
          renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
      }
@@ -380,7 +409,7 @@ index 48d8a95..2444971 100644
          renderer.recordPresentation(m_presentationContent, absoluteGeometry);
  }
  
-@@ -115,8 +148,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
+@@ -115,8 +177,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
          return;
      if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
          return;
@@ -392,10 +421,10 @@ index 48d8a95..2444971 100644
  }
  
 diff --git a/src/scene/surface_node.h b/src/scene/surface_node.h
-index 4e3b7c8..a403fd9 100644
+index 4e3b7c8..49fdfcb 100644
 --- a/src/scene/surface_node.h
 +++ b/src/scene/surface_node.h
-@@ -58,20 +58,28 @@ public:
+@@ -58,20 +58,32 @@ public:
      void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
                             const ui::Path &shape = {});
  
@@ -407,6 +436,10 @@ index 4e3b7c8..a403fd9 100644
 +    bool selectiveGlass() const {
 +        const auto *owner = forcedGlassOwner();
 +        return owner && owner->m_forcedBackgroundOnly;
++    }
++    void setBrowserBackground(bool managed, const base::Region &transparent) {
++        if (m_browserManaged == managed && m_browserTransparent == transparent) return;
++        m_browserManaged = managed; m_browserTransparent = transparent; notifyChanged();
 +    }
 +    bool hasBackgroundBlur() const { return !backgroundBlurRect().isEmpty(); }
      bool readsBackgroundBlur() const
@@ -431,7 +464,7 @@ index 4e3b7c8..a403fd9 100644
      bool readsSubsurfaceBlur() const
      {
          return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
-@@ -86,7 +94,13 @@ public:
+@@ -86,7 +98,13 @@ public:
      void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
      bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
  
@@ -446,7 +479,7 @@ index 4e3b7c8..a403fd9 100644
  
      void setAlpha(float alpha)
      {
-@@ -101,7 +115,7 @@ public:
+@@ -101,7 +119,7 @@ public:
  
      void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
  
@@ -455,7 +488,7 @@ index 4e3b7c8..a403fd9 100644
  
      void setContentShape(std::optional<base::Region> shape)
      {
-@@ -124,7 +138,7 @@ public:
+@@ -124,7 +142,7 @@ public:
      {
          if (!m_texture)
              return Content::None;
@@ -464,7 +497,7 @@ index 4e3b7c8..a403fd9 100644
                                                                       : Content::Translucent;
      }
  
-@@ -136,6 +150,12 @@ protected:
+@@ -136,6 +154,14 @@ protected:
      void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
  
  private:
@@ -474,6 +507,8 @@ index 4e3b7c8..a403fd9 100644
 +    ui::Path m_forcedShape;
 +    float m_forcedOpacity = 1;
 +    bool m_forcedBackgroundOnly = false;
++    bool m_browserManaged = false;
++    base::Region m_browserTransparent;
      base::Rect m_subsurfaceBlurRect;
      int m_subsurfaceBlurRadius = 0;
      ui::Path m_subsurfaceBlurShape;
@@ -511,19 +546,20 @@ index f7b9ad3..e9f7cc1 100644
      m_rootSurface = nullptr;
      m_manager->destroyWindow(this);
 diff --git a/src/wm/window_visual_controller.cpp b/src/wm/window_visual_controller.cpp
-index 7e1f913..6727032 100644
+index 7e1f913..3015817 100644
 --- a/src/wm/window_visual_controller.cpp
 +++ b/src/wm/window_visual_controller.cpp
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,9 @@
  #include <algorithm>
  
  #include "compositor/surface.h"
 +#include "crystal-glass/settings.h"
++#include "crystal-glass/browser_regions.h"
 +#include "scene/surface_node.h"
  #include "decoration/window_visual_style.h"
  #include "ui/geometry_conversions.h"
  #include "wm/window.h"
-@@ -17,6 +19,13 @@ namespace cutefish::wm {
+@@ -17,6 +20,13 @@ namespace cutefish::wm {
  
  namespace {
  
@@ -537,7 +573,7 @@ index 7e1f913..6727032 100644
  void setShellOutlineColors(scene::WindowVisualState &state, const Window &window,
                             const decoration::WindowVisualStyle &style)
  {
-@@ -75,7 +84,7 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
+@@ -75,7 +85,7 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
          return state;
      }
      const auto *root = window.rootSurface();
@@ -546,7 +582,7 @@ index 7e1f913..6727032 100644
          const base::Point origin = state.surfaceOrigin;
          state.outlinePath = root->bodyShape().translated(origin.x(), origin.y());
          state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
-@@ -90,7 +99,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
+@@ -90,7 +100,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
                                                       -exterior.bottom);
      state.clipContent = !exterior.isNull();
      if (isRoundedStateType(window.stateType())) {
@@ -556,20 +592,36 @@ index 7e1f913..6727032 100644
          state.clipContent = true;
          state.drawOutline = true;
          state.outlineWidthPx = style.outlineWidthPx;
-@@ -113,6 +123,7 @@ WindowVisualController::WindowVisualController(Window *window)
+@@ -113,17 +124,37 @@ WindowVisualController::WindowVisualController(Window *window)
      if (window->node())
          m_node = static_cast<scene::WindowVisualNode *>(
                  window->node()->addChild(std::make_unique<scene::WindowVisualNode>()));
 +    m_crystalChanged = crystal::Settings::instance().changed.connect([this] { update(); });
++    m_browserChanged = crystal::BrowserRegions::instance().changed.connect([this](uint64_t id) {
++        if (id == m_window->id()) update();
++    });
      window->addObserver(this);
      update();
  }
-@@ -124,6 +135,13 @@ WindowVisualController::~WindowVisualController()
+ 
+ WindowVisualController::~WindowVisualController()
+ {
++    crystal::BrowserRegions::instance().remove(m_window->id());
+     m_window->removeObserver(this);
+ }
  
  void WindowVisualController::update()
  {
 +    if (auto *surface = m_window->rootSurface(); surface && surface->node()) {
 +        auto &settings = crystal::Settings::instance();
++        auto &browser = crystal::BrowserRegions::instance();
++        const auto exterior = m_window->clientExteriorInsets();
++        const auto body = base::Rect(surface->contentSize()).adjusted(exterior.left, exterior.top,
++                                                                    -exterior.right, -exterior.bottom);
++        browser.window(m_window->id(), m_window->applicationId(), m_window->title(), surface->contentSize(),
++                       m_window->isActive(), body);
++        surface->node()->setBrowserBackground(settings.values()["chromiumIntegration"].toBool()
++                && crystal::BrowserRegions::isChromium(m_window->applicationId()), browser.transparent(m_window->id()));
 +        surface->node()->setForcedGlass(crystalEligible(*m_window)
 +                ? base::Rect(surface->contentSize()) : base::Rect(),
 +                settings.radius(), settings.glass(), settings.opacity(),
@@ -579,7 +631,7 @@ index 7e1f913..6727032 100644
          m_node->setState(evaluate(*m_window, m_window->manager()->visualStyle()));
  }
 diff --git a/src/wm/window_visual_controller.h b/src/wm/window_visual_controller.h
-index 03b42ce..5bfc53a 100644
+index 03b42ce..f24479f 100644
 --- a/src/wm/window_visual_controller.h
 +++ b/src/wm/window_visual_controller.h
 @@ -5,6 +5,7 @@
@@ -590,20 +642,23 @@ index 03b42ce..5bfc53a 100644
  #include "scene/window_visual_node.h"
  #include "wm/window_observer.h"
  
-@@ -30,6 +31,8 @@ public:
+@@ -30,6 +31,10 @@ public:
      // A no-op for null.
      static void refresh(Window* window);
  
++    void onWindowTitleChanged(Window*) override { update(); }
++
 +    void onWindowApplicationIdChanged(Window*) override { update(); }
 +
      void onWindowBoundsChanged(Window*, const base::Rect&) override { update(); }
  
      void onWindowContentChanged(Window*) override { update(); }
-@@ -51,6 +54,7 @@ public:
+@@ -51,6 +56,8 @@ public:
      void onWindowTransientParentChanged(Window* window, Window* oldParent) override;
  
  private:
 +    base::Subscription m_crystalChanged;
++    base::Subscription m_browserChanged;
      Window* m_window;
      scene::WindowVisualNode* m_node = nullptr;
  };

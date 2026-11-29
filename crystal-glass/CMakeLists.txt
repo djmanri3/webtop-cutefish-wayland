@@ -1,5 +1,5 @@
 # Included by the patched compositor after find_package(CutefishToolkit).
-add_library(cutefish-crystal-glass STATIC settings.cpp)
+add_library(cutefish-crystal-glass STATIC settings.cpp browser_regions.cpp)
 target_include_directories(cutefish-crystal-glass PUBLIC ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR})
 target_link_libraries(cutefish-crystal-glass PUBLIC Cutefish::ToolkitBase)
 add_executable(cutefish-crystal-glass-settings main.cpp)
@@ -14,3 +14,7 @@ if(CRYSTAL_GLASS_TESTS)
     add_executable(crystal-glass-tests tests.cpp)
     target_link_libraries(crystal-glass-tests PRIVATE cutefish-crystal-glass cutefish-wm cutefish-render PkgConfig::CrystalTestDrm)
 endif()
+
+install(DIRECTORY chromium-extension/ DESTINATION ${CMAKE_INSTALL_DATADIR}/cutefish-crystal-glass/chromium-extension)
+install(PROGRAMS chromium-native.py DESTINATION ${CMAKE_INSTALL_LIBEXECDIR} RENAME cutefish-crystal-glass-native)
+install(FILES org.cutefish.crystal_glass.json DESTINATION /etc/chromium/native-messaging-hosts)

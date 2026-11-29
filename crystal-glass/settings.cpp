@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "settings.h"
+#include "browser_regions.h"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -93,10 +94,19 @@ bool Service::publish() {
     m_object->addMethod("UpdateSettings", [&s](const std::string &json) { return s.update(json); });
     m_object->addMethod("Reset", [&s] { return s.reset(); });
     m_object->addSignal("SettingsChanged", "");
+    m_object->addSignal("BrowserRegionsChanged", "");
+    auto &browser = BrowserRegions::instance();
+    m_object->addMethod("UpdateBrowserRegions", [&browser](const std::string &json) { return browser.update(json); });
+    m_object->addMethod("ClearBrowserRegions", [&browser](const std::string &key) { return browser.clear(key); });
+    m_object->addMethod("GetBrowserStatus", [&browser] { return browser.status(); });
     if (!m_object->publish()) return false;
     m_named = m_bus->requestName(serviceName);
     if (!m_named) return false;
     m_changed = s.changed.connect([this] { m_object->emitSignal("SettingsChanged"); });
+    m_browserChanged = browser.changed.connect([this](uint64_t) { m_object->emitSignal("BrowserRegionsChanged"); });
+    m_browserExpiry = std::make_unique<base::Timer>();
+    m_browserExpiry->onTimeout = [&browser] { browser.expire(); };
+    m_browserExpiry->start(std::chrono::milliseconds(100));
     return true;
 }
 }

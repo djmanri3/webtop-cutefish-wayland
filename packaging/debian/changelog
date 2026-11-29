@@ -1,3 +1,12 @@
+cutefish-compositor (1.0-1+crystalglass.5) unstable; urgency=medium
+
+  * Protect Chromium/YouTube media using bounded, expiring DOM geometry masks.
+  * Include a YouTube-scoped extension and session D-Bus native messaging bridge.
+  * Preserve opaque content when reports are missing, ambiguous or outdated.
+  * Handle Chromium client decorations, scrolling, page zoom and tab changes.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 21:00:00 +0100
+
 cutefish-compositor (1.0-1+crystalglass.4) unstable; urgency=medium
 
   * Remove the corner-colour veto for neutral backgrounds while protecting detail.

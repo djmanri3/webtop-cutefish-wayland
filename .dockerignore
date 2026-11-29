@@ -7,3 +7,5 @@ tests
 README.md
 
 dist
+
+**/__pycache__
