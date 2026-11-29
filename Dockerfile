@@ -18,7 +18,7 @@ FROM desktop AS builder
 ARG COMPOSITOR_REF=1c0a07717e147d625dcd5cc7014a6af329006dcd
 ARG BUILD_JOBS=4
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git cmake ninja-build pkg-config g++ \
+    git cmake ninja-build pkg-config build-essential gettext debhelper dpkg-dev \
     libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev \
     libgbm-dev libegl-dev libgles-dev libxkbcommon-dev libinput-dev libudev-dev \
     libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
@@ -28,15 +28,24 @@ WORKDIR /src
 RUN git init && git remote add origin https://github.com/cutefishos/cutefish-compositor.git \
     && git fetch --depth 1 origin "${COMPOSITOR_REF}" && git checkout --detach FETCH_HEAD
 COPY patches /patches
-RUN git apply /patches/remote.patch \
-    && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-       -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
-    && cmake --build build --target cutefish-compositor --parallel "${BUILD_JOBS}"
+COPY crystal-glass /src/crystal-glass
+COPY packaging/debian /src/debian
+COPY scripts/build-packages.sh /usr/local/bin/build-packages
+COPY scripts/verify-package.sh /usr/local/bin/verify-package
+RUN git apply --check /patches/remote.patch && git apply /patches/remote.patch \
+    && git apply --check /patches/crystal-glass.patch && git apply /patches/crystal-glass.patch \
+    && BUILD_JOBS="${BUILD_JOBS}" build-packages
+
+# Export with: docker build --target packages --output type=local,dest=dist .
+FROM scratch AS packages
+COPY --from=builder /packages/ /
 
 FROM desktop
-RUN apt-get update && apt-get install -y --no-install-recommends chromium \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /src/build/cutefish-compositor /usr/bin/cutefish-compositor
+COPY --from=builder /packages/ /tmp/crystal-glass-packages/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    chromium /tmp/crystal-glass-packages/*.deb \
+    && apt-get purge -y gcc g++ cmake cmake-data make 'gcc-*-linux-gnu' 'g++-*-linux-gnu' \
+    && rm -rf /tmp/crystal-glass-packages /var/lib/apt/lists/*
 COPY docker/chromium-flags /etc/chromium.d/webtop
 COPY docker/startwm_wayland.sh /defaults/startwm_wayland.sh
 COPY docker/healthcheck.sh /usr/local/bin/cutefish-healthcheck

@@ -5,3 +5,5 @@ config
 *.log
 tests
 README.md
+
+dist

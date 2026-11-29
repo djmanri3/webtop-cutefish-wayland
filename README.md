@@ -18,18 +18,139 @@ docker compose down
 
 El perfil y los archivos persisten en el volumen `cutefish-config`. `docker compose down` lo conserva; `docker compose down -v` lo elimina.
 
+
+## Crystal Glass nativo
+
+Abre **Crystal Glass Settings** desde el lanzador o ejecuta `cutefish-crystal-glass-settings` en un terminal del escritorio. Está escrita en C++ con **Cutefish Toolkit**, con deslizadores de 0 a 100 %, dos interruptores, restauración, perfiles Crystal/Soft/Prism y exclusiones por application ID. Los cambios se aplican inmediatamente, también a las ventanas abiertas, y se guardan antes de confirmarlos a la aplicación. Un error de escritura o una entrada inválida se muestra en la interfaz.
+
+El compositor utiliza su propio motor EGL de blur y cristal en Wayland. El material se aplica a las ventanas con rol `Normal`, independientemente del toolkit: Cutefish, Qt, GTK, Chromium y clientes XWayland. Escritorio, dock, paneles, notificaciones, selectores, ventanas emergentes y ventanas a pantalla completa quedan fuera. Las aplicaciones XWayland reciben el efecto a través del compositor Wayland; no se utiliza Picom ni se añade un compositor X11. Las exclusiones desactivan el material personalizado y conservan los efectos que la aplicación solicite por sus protocolos nativos.
+
+| Parámetro | Predeterminado | Conversión al motor nativo |
+| --- | ---: | --- |
+| Transparencia | 25 % | Opacidad del contenido = `1 - porcentaje / 100`, multiplicada por su alfa original |
+| Blur | 25 % | Sigma 0–12 px con cristal, 0–40 px con blur simple |
+| Esquinas redondeadas | 45 % | Radio 0–40 px, limitado por la geometría |
+| Anchura del bisel | 55 % | 0–40 px |
+| Profundidad | 50 % | 0–32 px |
+| Refracción | 40 % | Índice 1–2,5; desplazamiento 0–60 px |
+| Aberración cromática | 5 % | Fracción 0–1 del desplazamiento |
+| Reflejos | 15 % | Intensidad especular 0–1 |
+| Iluminación de bordes | 75 % | Brillo del borde 0–1 |
+| Sombreado interior | 10 % | Oclusión ambiental 0–1 |
+| Saturación | 100 % | 0 = gris, 100 = saturación original |
+| Tinte | 5 % | Alfa del tinte blanco 0–1 |
+
+**Activar efectos** controla el efecto personalizado completo. **Material Crystal Glass** alterna entre cristal y blur simple manteniendo transparencia y esquinas. Los perfiles modifican los doce parámetros visuales y conservan interruptores y exclusiones. Restaurar recupera todos los valores predeterminados, incluidos interruptores y exclusiones. Un 0 % de blur usa el mínimo numérico del filtro nativo (0,05 de sigma) para evitar divisiones por cero.
+
+La transparencia también alcanza las subsuperficies de una ventana, incluido contenido GPU de Chromium. El blur original del cliente se conserva por separado: `forcedGlass()` da prioridad al rectángulo personalizado; `alpha()` incorpora la transparencia efectiva; `isOpaque()` comprueba ese alfa. Renderizado, daño, muestras del fondo y elegibilidad para planos de hardware consultan las propiedades efectivas. Los cambios de configuración, application ID, geometría, contenido, rol y estado actualizan el controlador visual. `notifyChanged()` invalida las revisiones de la escena y su caché de fondo incluso si la aplicación está inactiva.
+
+Los doce valores predeterminados y los perfiles están centralizados en `crystal-glass/schema.h`; las conversiones a unidades del motor están en `settings.cpp`. No hay que recompilar para ajustar el aspecto.
+
+### Persistencia y D-Bus
+
+El servicio pertenece al compositor: no necesita otro demonio ni activación independiente. Nombre e interfaz: `org.cutefish.CrystalGlass`; objeto: `/org/cutefish/CrystalGlass`.
+
+| Método / señal | Firma | Resultado |
+| --- | --- | --- |
+| `GetSettings` | `→ s` | Configuración completa como JSON |
+| `UpdateSettings` | `s → b` | Objeto JSON parcial; `true` sólo después de validar y guardar |
+| `Reset` | `→ b` | Restaura y guarda los valores predeterminados |
+| `SettingsChanged` | señal sin argumentos | Volver a consultar; la interfaz gráfica se sincroniza |
+
+Ejecuta estas órdenes **dentro de la sesión de Cutefish**, para usar su bus:
+
+```bash
+gdbus call --session --dest org.cutefish.CrystalGlass \
+  --object-path /org/cutefish/CrystalGlass \
+  --method org.cutefish.CrystalGlass.GetSettings
+
+gdbus call --session --dest org.cutefish.CrystalGlass \
+  --object-path /org/cutefish/CrystalGlass \
+  --method org.cutefish.CrystalGlass.UpdateSettings \
+  '{"transparency":25,"blur":25,"excludedApplications":["chromium"]}'
+
+gdbus call --session --dest org.cutefish.CrystalGlass \
+  --object-path /org/cutefish/CrystalGlass \
+  --method org.cutefish.CrystalGlass.Reset
+```
+
+Las claves de porcentaje son `transparency`, `blur`, `rounding`, `bevel`, `depth`, `refraction`, `chroma`, `reflections`, `edgeLight`, `innerShadow`, `saturation` y `tint`. `enabled` y `material` son booleanos; `excludedApplications` es una lista de IDs exactos, sensible a mayúsculas. Se rechazan claves desconocidas, tipos incorrectos y porcentajes fuera de rango, sin aplicar parcialmente el objeto. No se permiten listas de más de 512 IDs ni IDs vacíos o de más de 255 bytes.
+
+La configuración se guarda como JSON en `$XDG_CONFIG_HOME/cutefish/crystal-glass.json`, con fallback en `~/.config/cutefish/crystal-glass.json`. En Webtop el directorio personal persistente es `/config`. Se escribe en un archivo temporal privado, se sincroniza y se sustituye mediante `rename`, evitando archivos parcialmente escritos. Un archivo inexistente utiliza los valores predeterminados; uno inválido se ignora completo y deja un aviso en el registro. Las claves omitidas en un archivo válido heredan sus valores predeterminados. El archivo se lee al iniciar; para cambios en caliente utiliza la aplicación o D-Bus. No hace falta recompilar, reiniciar el compositor ni cerrar sesión.
+
+### Compilación y paquetes
+
+Se conserva la base `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`, fijada mediante su digest. La etapa `builder` obtiene el commit completo `1c0a07717e147d625dcd5cc7014a6af329006dcd`, comprueba y aplica `remote.patch` y después `crystal-glass.patch`. El código independiente de `crystal-glass/` se copia junto al compositor. `packaging/debian/` adapta el empaquetado oficial de Cutefish (reglas debhelper, dependencias y copyright) para incluir en **un único paquete** el compositor, la aplicación, icono, entrada del lanzador e interfaz D-Bus.
+
+El nombre interno continúa siendo `cutefish-compositor`, versión `1.0-1+crystalglass.1`, superior a `1.0-1` y a la versión nightly `1.0~git…` del commit. `dh_shlibdeps` calcula las dependencias reales de los ejecutables. El Dockerfile instala el DEB con APT para resolverlas, en lugar de sobrescribir a mano el binario de un paquete instalado. Las herramientas y cabeceras añadidas para compilar están en la etapa builder, de la que sólo se copian los paquetes a la imagen final. También se retiran de la etapa final GCC, G++, Make y CMake que ya venían en la base; se conservan sus bibliotecas de ejecución y el preprocesador requerido por utilidades existentes. Se conservan la sesión, servicios s6, variables, Pixelflux, Selkies y recursos del compositor, incluidas sus traducciones (compiladas con `gettext`).
+
+```bash
+# Imagen completa para la arquitectura del anfitrión
+docker build --build-arg BUILD_JOBS=4 -t cutefish-crystal-glass:local .
+
+# Exportar los paquetes, sin generar la imagen de ejecución
+docker build --target packages --output type=local,dest=dist .
+dpkg-deb --info dist/cutefish-compositor_*.deb
+dpkg-deb --contents dist/cutefish-compositor_*.deb
+scripts/verify-package.sh dist/cutefish-compositor_*.deb
+
+# Publicación multiarch (requiere un builder con ambas arquitecturas o QEMU)
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg BUILD_JOBS=4 -t TU_REGISTRO/cutefish-crystal-glass:latest --push .
+```
+
+Los paquetes son de la arquitectura de cada etapa de Docker: no se ejecuta una compilación cruzada con bibliotecas del anfitrión. PipeWire y SPA se descubren con `pkg_check_modules(... IMPORTED_TARGET libpipewire-0.3 libspa-0.2)` y sus rutas se propagan al objetivo de la shell; no se codifican rutas `x86_64-linux-gnu` ni `aarch64-linux-gnu`. El workflow existente ya construye ambas plataformas.
+
+Para desarrollar fuera del Dockerfile, utiliza Debian Trixie y el repositorio firmado de Cutefish configurado como en la etapa `desktop`. Instala las dependencias de `Build-Depends` de `packaging/debian/control`, además de `build-essential`, `git` y `dpkg-dev`, y prepara el código:
+
+```bash
+TASK_REPO="$PWD"
+git clone https://github.com/cutefishos/cutefish-compositor.git /tmp/crystal-compositor
+cd /tmp/crystal-compositor
+git checkout --detach 1c0a07717e147d625dcd5cc7014a6af329006dcd
+git apply "$TASK_REPO/patches/remote.patch"
+git apply "$TASK_REPO/patches/crystal-glass.patch"
+cp -a "$TASK_REPO/crystal-glass" .
+cp -a "$TASK_REPO/packaging/debian" .
+DEB_BUILD_OPTIONS="parallel=4 nocheck" dpkg-buildpackage --build=binary --no-sign
+```
+
+### Pruebas de Crystal Glass
+
+En el árbol preparado, con las dependencias anteriores y `python3`, `dbus`, `libglib2.0-bin` y Mesa disponibles:
+
+```bash
+cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/usr -DCRYSTAL_GLASS_TESTS=ON
+cmake --build build-tests --target crystal-glass-tests --parallel 4
+TASK_TEST_HOME="$(mktemp -d)"
+mkdir -p "$TASK_TEST_HOME/config" "$TASK_TEST_HOME/runtime"
+chmod 700 "$TASK_TEST_HOME/runtime"
+HOME="$TASK_TEST_HOME" XDG_CONFIG_HOME="$TASK_TEST_HOME/config" \
+  XDG_RUNTIME_DIR="$TASK_TEST_HOME/runtime" LIBGL_ALWAYS_SOFTWARE=1 \
+  dbus-run-session -- python3 "$TASK_REPO/tests/crystal-glass-dbus.py" \
+  "$PWD/build-tests/crystal-glass/crystal-glass-tests"
+rm -rf "$TASK_TEST_HOME"
+```
+
+Estas pruebas usan un HOME y un bus privados: verifican límites de los doce porcentajes, JSON incorrecto, alfa efectivo, prioridad frente al blur nativo, subsuperficies, ventanas existentes, exclusiones por ID, roles, pantalla completa, restauración, daño y píxeles reales mediante EGL surfaceless. También llaman al servicio por D-Bus y comprueban rechazo transaccional y persistencia entre procesos. Las pruebas previas de Selkies, Chromium y scroll siguen disponibles en `tests/`.
+
+Validación realizada en **linux/amd64**: compilación completa del compositor y la aplicación, generación e instalación del DEB, verificación de sus recursos y dependencias, pruebas C++/D-Bus/EGL, fallback de configuración sin `XDG_CONFIG_HOME`, regresión de scroll, arranque de la imagen final con estado `healthy`, Chromium en Wayland y manejo gráfico de deslizadores, perfiles, material, exclusiones y restauración a través de Selkies. Se ha comprobado que la imagen final no contiene GCC, G++, Make, CMake ni las herramientas añadidas por el builder. La variante arm64 está contemplada por el Dockerfile y el workflow; no se ha ejecutado su compilación en esta validación.
+
 ## Carpetas y archivos del proyecto
 
 ### Raíz del proyecto
 
 | Archivo | Función |
 | --- | --- |
-| `Dockerfile` | Construye la imagen por etapas: instala Cutefish sobre la base Selkies, descarga la revisión fijada de su compositor, aplica el parche, lo compila y prepara la imagen final con Chromium. |
+| `Dockerfile` | Construye la imagen por etapas: instala Cutefish sobre la base Selkies, descarga la revisión fijada de su compositor, aplica primero `remote.patch` y después `crystal-glass.patch`, genera el paquete DEB y lo instala en la imagen final con Chromium. |
 | `docker-compose.yml` | Define el servicio, la construcción de la imagen, el puerto HTTPS, el acceso desde la red sin contraseña, la resolución automática, el volumen persistente y la política de reinicio. |
 | `.env.example` | Plantilla opcional con dirección de escucha, puerto, zona horaria, UID/GID y número de tareas de compilación. |
 | `.env` | Configuración local que Docker Compose lee automáticamente para sustituir los valores de la plantilla. No se incluye en Git ni se envía a la construcción de la imagen. |
 | `.dockerignore` | Excluye del contexto de construcción los archivos locales, `.work/`, las pruebas, los registros y otros archivos que la imagen no necesita. |
 | `.gitignore` | Evita añadir a Git la configuración local, archivos temporales, registros y posibles datos de usuario. |
+| `crystal-glass/` | Código independiente del servicio, esquema, perfiles, aplicación nativa, recursos y pruebas C++ de Crystal Glass. |
+| `packaging/` | Empaquetado Debian adaptado del oficial y procedencia documentada. |
 | `LICENSE` | Licencia BSD-3-Clause del código nuevo de esta integración. Los componentes originales mantienen sus propias licencias. |
 | `README.md` | Explica instalación, estructura, funcionamiento, configuración, limitaciones y pruebas. |
 
@@ -47,6 +168,7 @@ El perfil y los archivos persisten en el volumen `cutefish-config`. `docker comp
 
 | Archivo | Función |
 | --- | --- |
+| `crystal-glass.patch` | Integra el material configurable en `SurfaceNode`, su clasificación, transparencia y renderizado; actualiza las ventanas mediante el controlador visual y publica el servicio D-Bus. Resuelve PipeWire y SPA mediante objetivos importados de pkg-config. |
 | `remote.patch` | Parche de código fuente aplicado con `git apply` antes de compilar Cutefish. Añade la salida Wayland anidada hacia Pixelflux, renderizado EGL sin monitor físico, buffers compartidos, entrada de teclado y ratón, importación del mapa de teclas y cambios de resolución del escritorio. También ajusta CMake y la publicación de la configuración de pantalla para integrar esas funciones. |
 
 El parche contiene las diferencias respecto al código original, incluidos los archivos nuevos `src/core/remote_desktop.cpp`, `src/core/remote_desktop.h` y `src/core/remote_scroll.h`. No es un programa que se ejecute por separado: sus cambios quedan integrados en el binario `cutefish-compositor` de la imagen. La configuración de Chromium se encuentra en `docker/chromium-flags`.
@@ -55,6 +177,8 @@ El parche contiene las diferencias respecto al código original, incluidos los a
 
 | Archivo | Función |
 | --- | --- |
+| `build-packages.sh` | Construye el paquete dentro de la etapa builder y exporta los DEB verificados a `/packages`. |
+| `verify-package.sh` | Comprueba el nombre y la versión del paquete, ejecutables, recursos y dependencias de ejecución. |
 | `setup.sh` | Copia `.env.example` a `.env` si todavía no existe. Conserva cualquier configuración local existente. Es opcional: Compose ya tiene valores predeterminados para arrancar sin este paso. |
 
 ### `tests/`: pruebas de funcionamiento
@@ -67,6 +191,7 @@ El parche contiene las diferencias respecto al código original, incluidos los a
 | `scroll-events.py` | Extrae del parche el adaptador de scroll real y lo prueba con un compilador C++20: orden de eventos, pasos normales, fracciones de rueda de alta resolución, ejes simultáneos y fin del gesto. No necesita un contenedor en marcha. |
 | `wayland-size.c` | Cliente pequeño del protocolo Wayland que consulta el modo actual de `wl_output`. Se compila como `.work/wayland-size` y se copia al contenedor para que la prueba de resolución pueda verificar lo que ven las aplicaciones. |
 | `chromium-smoke.py` | Prueba ejecutada dentro del contenedor: abre Chromium gráfico con un perfil temporal, comprueba los argumentos automáticos y verifica que una página se renderiza en Wayland. Con `--proot` verifica Chrome PA mediante `selkies-proot run chrome`. Cierra la instancia de prueba y elimina su perfil al terminar. |
+| `crystal-glass-dbus.py` | Comprueba el servicio, validación, persistencia y reinicio de procesos; ejecuta las pruebas C++ de política de ventanas y píxeles EGL con HOME y bus privados. |
 | `render-stats.py` | Consulta por D-Bus cinco muestras de la frecuencia real de renderizado del compositor, para compararla con el objetivo de 60 FPS. |
 
 ### `.work/`: material local de desarrollo y resultados
@@ -99,7 +224,7 @@ Navegador ← HTTPS / Selkies → Pixelflux (Wayland)
 
 La transmisión usa **Selkies, sin VNC ni noVNC**. Cutefish se ejecuta como compositor Wayland anidado en el compositor de Pixelflux, igual que la base ejecuta otros compositores anidados. El parche `patches/remote.patch` añade una salida Wayland a Cutefish: renderiza el escritorio con EGL, entrega dos buffers compartidos al compositor de Webtop y recibe teclado y ratón a través del protocolo Wayland. No necesita un monitor ni acceso a los dispositivos del host.
 
-El modo `--no-drm` original de Cutefish sólo simula salidas para pruebas; por eso no basta con cambiar el comando de arranque de Webtop. Se recompila únicamente su compositor para añadir la salida anidada; las aplicaciones y bibliotecas proceden del repositorio APT firmado de Cutefish para Debian 13.
+El modo `--no-drm` original de Cutefish sólo simula salidas para pruebas; por eso no basta con cambiar el comando de arranque de Webtop. Se recompila su compositor para añadir la salida anidada y Crystal Glass, y se compila su aplicación nativa de ajustes; las aplicaciones y bibliotecas proceden del repositorio APT firmado de Cutefish para Debian 13.
 
 ### Rueda del ratón y panel táctil
 
@@ -170,7 +295,7 @@ Las aplicaciones descargadas se guardan en `/config/proot-apps`, sus comandos en
 - [Arquitectura de Cutefish](https://cutefish.org/docs/architecture/)
 - [Paquetes de Cutefish](https://github.com/cutefishos/packaging)
 
-Es una integración experimental independiente; no es una imagen oficial de LinuxServer.io ni de Cutefish. Las licencias originales de los componentes se conservan en sus paquetes. El código nuevo del parche se distribuye bajo BSD-3-Clause, en `LICENSE`.
+Es una integración experimental independiente; no es una imagen oficial de LinuxServer.io ni de Cutefish. Las licencias originales de los componentes se conservan en sus paquetes. El código nuevo de los parches y de Crystal Glass se distribuye bajo BSD-3-Clause, en `LICENSE`.
 
 ## Prueba de interacción
 

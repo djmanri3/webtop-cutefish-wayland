@@ -1,0 +1,322 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 26d0436..2643bd4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -31,6 +31,8 @@ endif()
+ 
+ find_package(PkgConfig REQUIRED)
+ find_package(CutefishToolkit REQUIRED)
++add_subdirectory(crystal-glass)
++pkg_check_modules(PipeWire REQUIRED IMPORTED_TARGET libpipewire-0.3 libspa-0.2)
+ pkg_check_modules(TitleText REQUIRED IMPORTED_TARGET harfbuzz freetype2 fontconfig icu-uc icu-i18n)
+ pkg_check_modules(WaylandServer REQUIRED IMPORTED_TARGET wayland-server>=1.23)
+ pkg_check_modules(Libseat REQUIRED IMPORTED_TARGET libseat)
+@@ -1018,3 +1020,8 @@ include(src/shell/components.cmake)
+ if(BUILD_TESTING)
+     add_subdirectory(tests)
+ endif()
++
++# Crystal Glass and architecture-independent PipeWire/SPA include paths.
++target_link_libraries(cutefish-wm PUBLIC cutefish-crystal-glass)
++target_link_libraries(cutefish-shell PRIVATE PkgConfig::PipeWire)
++target_link_libraries(cutefish-compositor PRIVATE cutefish-crystal-glass)
+diff --git a/src/core/compositor_shell.cpp b/src/core/compositor_shell.cpp
+index 7cfbb52..b886269 100644
+--- a/src/core/compositor_shell.cpp
++++ b/src/core/compositor_shell.cpp
+@@ -554,6 +554,10 @@ bool CompositorShell::init()
+     m_authUi.setPointerLocator([this] {
+         return m_seat.cursorPosition();
+     });
++    m_crystalService = std::make_unique<crystal::Service>();
++    if (!m_crystalService->publish()) {
++        CF_WARNING(cfWayland) << "Cannot publish Crystal Glass session service";
++    }
+     m_screenSaver.registerService();
+     if (!m_options.noDrm && !m_options.login)
+         m_sleepLock.start();
+diff --git a/src/core/compositor_shell.h b/src/core/compositor_shell.h
+index a2c0be0..610c896 100644
+--- a/src/core/compositor_shell.h
++++ b/src/core/compositor_shell.h
+@@ -17,6 +17,7 @@
+ #include "core/compositor_options.h"
+ #include "core/main_loop.h"
+ #include "core/remote_desktop.h"
++#include "crystal-glass/settings.h"
+ #include "cursor/cursor.h"
+ #include "cursor/output_cursor_router.h"
+ #include "cursor/preferences.h"
+@@ -333,6 +334,7 @@ private:
+     std::unique_ptr<wayland::ShellControlChannel> m_shellControl;
+     std::unique_ptr<backend::HeadlessBackend> m_headless;
+     std::unique_ptr<RemoteDesktop> m_remote;
++    std::unique_ptr<crystal::Service> m_crystalService;
+ 
+     std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
+     std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+diff --git a/src/scene/surface_node.cpp b/src/scene/surface_node.cpp
+index 48d8a95..5654fc6 100644
+--- a/src/scene/surface_node.cpp
++++ b/src/scene/surface_node.cpp
+@@ -14,6 +14,30 @@ SurfaceNode::SurfaceNode(std::string name)
+ 
+ SurfaceNode::~SurfaceNode() = default;
+ 
++const SurfaceNode *SurfaceNode::forcedGlassOwner() const
++{
++    // Subsurfaces (including Chromium's GPU content) inherit the material's
++    // opacity without painting another backdrop. New children need no scan.
++    for (const Node *node = this; node; node = node->parent())
++        if (const auto *surface = dynamic_cast<const SurfaceNode *>(node);
++            surface && surface->forcedGlass()) return surface;
++    return nullptr;
++}
++
++void SurfaceNode::setForcedGlass(const base::Rect &rect, int radius,
++                                 const render::GlassParams &glass, float opacity)
++{
++    if (m_forcedRect == rect && m_forcedRadius == radius && m_forcedGlass == glass
++        && m_forcedOpacity == opacity) return;
++    m_forcedRect = rect;
++    m_forcedRadius = radius;
++    m_forcedGlass = glass;
++    m_forcedOpacity = opacity;
++    // The scene damage planner observes this revision, invalidates the backdrop
++    // cache and damages the previous and new paint bounds, even with idle clients.
++    notifyChanged();
++}
++
+ void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
+ {
+     const bool mappingChanged = bool(m_texture) != bool(texture);
+@@ -87,13 +111,13 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+     if (!m_texture || absoluteGeometry.isEmpty() || (isPromotedToOverlay() && !renderer.capturing))
+         return;
+     if (!renderer.drawsInto(absoluteGeometry)) {
+-        if (m_alpha > 0)
++        if (this->alpha() > 0)
+             renderer.recordPresentation(m_presentationContent, absoluteGeometry);
+         return;
+     }
+     // The wait is queued on the GPU, so composition does not block.
+     renderer.waitFence(m_acquireFence);
+-    const float alpha = m_alpha * renderer.opacityScale;
++    const float alpha = this->alpha() * renderer.opacityScale;
+     if (m_contentShape) {
+         const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
+         for (const auto &rect : region) {
+@@ -104,7 +128,7 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+     } else {
+         renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
+     }
+-    if (m_alpha > 0)
++    if (this->alpha() > 0)
+         renderer.recordPresentation(m_presentationContent, absoluteGeometry);
+ }
+ 
+@@ -115,8 +139,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
+         return;
+     if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
+         return;
+-    renderer.drawBackgroundBlur(m_blurRect.translated(absoluteGeometry.topLeft()), m_blurRadius, absoluteGeometry,
+-                                m_glass, m_blurShape.translated(absoluteGeometry.x(), absoluteGeometry.y()),
++    renderer.drawBackgroundBlur(backgroundBlurRect().translated(absoluteGeometry.topLeft()), backgroundBlurRadius(), absoluteGeometry,
++                                glass(), backgroundBlurShape().translated(absoluteGeometry.x(), absoluteGeometry.y()),
+                                 damageId());
+ }
+ 
+diff --git a/src/scene/surface_node.h b/src/scene/surface_node.h
+index 4e3b7c8..e5cf31a 100644
+--- a/src/scene/surface_node.h
++++ b/src/scene/surface_node.h
+@@ -58,20 +58,24 @@ public:
+     void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
+                            const ui::Path &shape = {});
+ 
+-    bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
++    void setForcedGlass(const base::Rect &rect, int radius, const render::GlassParams &glass,
++                        float opacity);
++    bool forcedGlass() const { return !m_forcedRect.isEmpty(); }
++    const SurfaceNode *forcedGlassOwner() const;
++    bool hasBackgroundBlur() const { return !backgroundBlurRect().isEmpty(); }
+     bool readsBackgroundBlur() const
+     {
+-        return hasBackgroundBlur() && !render::usesOpaqueBackdrop(m_glass);
++        return hasBackgroundBlur() && !render::usesOpaqueBackdrop(glass());
+     }
+-    base::Rect backgroundBlurRect() const { return m_blurRect; }
+-    int backgroundBlurRadius() const { return m_blurRadius; }
+-    const render::GlassParams &glass() const { return m_glass; }
+-    const ui::Path &backgroundBlurShape() const { return m_blurShape; }
++    base::Rect backgroundBlurRect() const { return forcedGlass() ? m_forcedRect : m_blurRect; }
++    int backgroundBlurRadius() const { return forcedGlass() ? m_forcedRadius : m_blurRadius; }
++    const render::GlassParams &glass() const { return forcedGlass() ? m_forcedGlass : m_glass; }
++    const ui::Path &backgroundBlurShape() const { return forcedGlass() ? m_forcedShape : m_blurShape; }
+ 
+     // Surface-local; drawn before this surface's own content.
+     void setSubsurfaceBlur(const base::Rect &rect, int radius, const ui::Path &shape = {},
+                            const render::GlassParams &fill = {});
+-    bool hasSubsurfaceBlur() const { return !m_subsurfaceBlurRect.isEmpty(); }
++    bool hasSubsurfaceBlur() const { return !forcedGlassOwner() && !m_subsurfaceBlurRect.isEmpty(); }
+     bool readsSubsurfaceBlur() const
+     {
+         return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
+@@ -86,7 +90,10 @@ public:
+     void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
+     bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
+ 
+-    float alpha() const { return m_alpha; }
++    float alpha() const {
++        const auto *owner = forcedGlassOwner();
++        return m_alpha * (owner ? owner->m_forcedOpacity : 1.0f);
++    }
+ 
+     void setAlpha(float alpha)
+     {
+@@ -101,7 +108,7 @@ public:
+ 
+     void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
+ 
+-    bool isOpaque() const { return m_opaque && !m_contentShape; }
++    bool isOpaque() const { return m_opaque && !m_contentShape && alpha() >= 1.0f; }
+ 
+     void setContentShape(std::optional<base::Region> shape)
+     {
+@@ -124,7 +131,7 @@ public:
+     {
+         if (!m_texture)
+             return Content::None;
+-        return !hasBackgroundBlur() && isOpaque() && m_alpha >= 1.0f ? Content::Opaque
++        return !hasBackgroundBlur() && isOpaque() && alpha() >= 1.0f ? Content::Opaque
+                                                                      : Content::Translucent;
+     }
+ 
+@@ -136,6 +143,11 @@ protected:
+     void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
+ 
+ private:
++    base::Rect m_forcedRect;
++    int m_forcedRadius = 0;
++    render::GlassParams m_forcedGlass;
++    ui::Path m_forcedShape;
++    float m_forcedOpacity = 1;
+     base::Rect m_subsurfaceBlurRect;
+     int m_subsurfaceBlurRadius = 0;
+     ui::Path m_subsurfaceBlurShape;
+diff --git a/src/wm/window.cpp b/src/wm/window.cpp
+index f7b9ad3..e9f7cc1 100644
+--- a/src/wm/window.cpp
++++ b/src/wm/window.cpp
+@@ -148,6 +148,7 @@ Window::~Window()
+     // The frame's node lives under m_node; drop it before the node goes.
+     m_frame.reset();
+     m_visual.reset();
++    if (m_rootSurface && m_rootSurface->node()) m_rootSurface->node()->setForcedGlass({}, 0, {}, 1);
+     detachSurfaceNode();
+     if (m_node) {
+         scene::Node *node = m_node;
+@@ -168,6 +169,7 @@ void Window::onSurfaceDestroying(compositor::Surface *surface)
+         return;
+     // The surface's node must leave this window's node before this object goes.
+     m_rootSurface->removeSurfaceObserver(this);
++    if (m_rootSurface->node()) m_rootSurface->node()->setForcedGlass({}, 0, {}, 1);
+     detachSurfaceNode();
+     m_rootSurface = nullptr;
+     m_manager->destroyWindow(this);
+diff --git a/src/wm/window_visual_controller.cpp b/src/wm/window_visual_controller.cpp
+index 7e1f913..6f7d894 100644
+--- a/src/wm/window_visual_controller.cpp
++++ b/src/wm/window_visual_controller.cpp
+@@ -7,6 +7,8 @@
+ #include <algorithm>
+ 
+ #include "compositor/surface.h"
++#include "crystal-glass/settings.h"
++#include "scene/surface_node.h"
+ #include "decoration/window_visual_style.h"
+ #include "ui/geometry_conversions.h"
+ #include "wm/window.h"
+@@ -17,6 +19,13 @@ namespace cutefish::wm {
+ 
+ namespace {
+ 
++bool crystalEligible(const Window &window)
++{
++    return !window.isPopup() && window.role() == WindowRole::Normal
++        && window.stateType() != WindowStateType::Fullscreen
++        && crystal::Settings::instance().eligible(window.applicationId());
++}
++
+ void setShellOutlineColors(scene::WindowVisualState &state, const Window &window,
+                            const decoration::WindowVisualStyle &style)
+ {
+@@ -75,7 +84,7 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
+         return state;
+     }
+     const auto *root = window.rootSurface();
+-    if (!window.isDecorated() && root && !root->bodyShape().isEmpty()) {
++    if (!crystalEligible(window) && !window.isDecorated() && root && !root->bodyShape().isEmpty()) {
+         const base::Point origin = state.surfaceOrigin;
+         state.outlinePath = root->bodyShape().translated(origin.x(), origin.y());
+         state.outlineShape = {ui::toBase(state.outlinePath.boundingRect()), 0};
+@@ -90,7 +99,8 @@ WindowVisualController::evaluate(const Window &window, const decoration::WindowV
+                                                      -exterior.bottom);
+     state.clipContent = !exterior.isNull();
+     if (isRoundedStateType(window.stateType())) {
+-        state.shape.radius = style.radiusFor(state.shape.bounds.size().toSize());
++        state.shape.radius = crystalEligible(window) ? crystal::Settings::instance().radius()
++                : style.radiusFor(state.shape.bounds.size().toSize());
+         state.clipContent = true;
+         state.drawOutline = true;
+         state.outlineWidthPx = style.outlineWidthPx;
+@@ -113,6 +123,7 @@ WindowVisualController::WindowVisualController(Window *window)
+     if (window->node())
+         m_node = static_cast<scene::WindowVisualNode *>(
+                 window->node()->addChild(std::make_unique<scene::WindowVisualNode>()));
++    m_crystalChanged = crystal::Settings::instance().changed.connect([this] { update(); });
+     window->addObserver(this);
+     update();
+ }
+@@ -124,6 +135,12 @@ WindowVisualController::~WindowVisualController()
+ 
+ void WindowVisualController::update()
+ {
++    if (auto *surface = m_window->rootSurface(); surface && surface->node()) {
++        auto &settings = crystal::Settings::instance();
++        surface->node()->setForcedGlass(crystalEligible(*m_window)
++                ? base::Rect(surface->contentSize()) : base::Rect(),
++                settings.radius(), settings.glass(), settings.opacity());
++    }
+     if (m_node)
+         m_node->setState(evaluate(*m_window, m_window->manager()->visualStyle()));
+ }
+diff --git a/src/wm/window_visual_controller.h b/src/wm/window_visual_controller.h
+index 03b42ce..5bfc53a 100644
+--- a/src/wm/window_visual_controller.h
++++ b/src/wm/window_visual_controller.h
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include "base/geometry.h"
++#include "base/signal.h"
+ #include "scene/window_visual_node.h"
+ #include "wm/window_observer.h"
+ 
+@@ -30,6 +31,8 @@ public:
+     // A no-op for null.
+     static void refresh(Window* window);
+ 
++    void onWindowApplicationIdChanged(Window*) override { update(); }
++
+     void onWindowBoundsChanged(Window*, const base::Rect&) override { update(); }
+ 
+     void onWindowContentChanged(Window*) override { update(); }
+@@ -51,6 +54,7 @@ public:
+     void onWindowTransientParentChanged(Window* window, Window* oldParent) override;
+ 
+ private:
++    base::Subscription m_crystalChanged;
+     Window* m_window;
+     scene::WindowVisualNode* m_node = nullptr;
+ };
