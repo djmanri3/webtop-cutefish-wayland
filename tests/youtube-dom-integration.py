@@ -68,10 +68,10 @@ image = 'data:image/svg+xml;base64,'+base64.b64encode(svg.encode()).decode()
 html = '''<!doctype html><meta charset="utf-8"><title>Crystal YouTube protection test</title><style>
 body{margin:0;background:#222;color:#fff;font:20px sans-serif;min-height:2000px}
 main{padding:24px}section{display:flex;gap:30px}img,video{display:block;width:280px;height:180px}
-p{margin:20px 0}#spacer{height:160px}</style><main><h1>YouTube: explicit media protection</h1>
+p{margin:20px 0}#spacer{height:160px}</style><main><h1 id="readable">YouTube: explicit media protection</h1>
 <section><div><p>Gray image</p><img id="picture" src="'''+image+'''"></div><div><p>Gray playing video</p>
 <video id="movie" autoplay muted playsinline></video></div></section><p>Text is preserved too.</p>
-<div id="spacer"></div><img id="second" src="'''+image+'''"></main><canvas hidden width="280" height="180"></canvas>
+<div style="opacity:0;position:fixed;right:40px;top:200px"><svg width="48" height="48"><rect width="48" height="48" fill="white"/></svg></div><div id="spacer"></div><img id="second" src="'''+image+'''"></main><canvas hidden width="280" height="180"></canvas>
 <script>const c=document.querySelector('canvas'),ctx=c.getContext('2d');function frame(t){ctx.fillStyle='#777';ctx.fillRect(0,0,280,180);ctx.fillStyle='black';ctx.fillRect(0,0,80,180);ctx.fillStyle='white';ctx.fillRect(200,0,80,180);ctx.fillStyle='#aaa';ctx.fillRect(235,20+30*Math.sin(t/800),10,10);requestAnimationFrame(frame)}frame(0);movie.srcObject=c.captureStream(20);movie.play();</script>'''
 (TMP/'index.html').write_text(html)
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -125,7 +125,7 @@ async def run():
             raise AssertionError('Extension did not provide valid geometry')
         assert await evaluate('movie.currentTime>0 && movie.videoWidth===280 && !movie.paused'), 'Video is not playing'
         async def compare(label):
-            metrics = await evaluate("({w:innerWidth,h:innerHeight,ow:outerWidth,oh:outerHeight,rects:['picture','movie','second'].map(id=>{let r=document.getElementById(id).getBoundingClientRect();return {id,x:r.x,y:r.y,w:r.width,h:r.height}})})")
+            metrics = await evaluate("({w:innerWidth,h:innerHeight,ow:outerWidth,oh:outerHeight,text:(()=>{let r=document.createRange();r.selectNodeContents(readable);let b=r.getBoundingClientRect();return {x:b.x,y:b.y,w:b.width,h:b.height}})(),rects:['picture','movie','second'].map(id=>{let r=document.getElementById(id).getBoundingClientRect();return {id,x:r.x,y:r.y,w:r.width,h:r.height}})})")
             window = windows()[0]
             x,y,w,h = window['contentBounds']
             # Get the actual tab zoom from the extension's service worker.
@@ -149,6 +149,25 @@ async def run():
             point = (x+w-25,int(y+top+metrics['h']*.75*cssScale))
             a,b = protected.getpixel(point),original.getpixel(point)
             assert max(b)-min(b)<5 and max(abs(a[i]-b[i]) for i in range(3))>15, ('background did not fade',a,b,point)
+            point = (int(x+(metrics['w']-64)*cssScale),int(y+top+224*cssScale))
+            a,b = protected.getpixel(point),original.getpixel(point)
+            assert max(abs(a[i]-b[i]) for i in range(3))>15, 'Invisible SVG ancestor produced an opaque rectangle'
+            t = metrics['text']
+            if t['y']>=0 and t['y']+t['h']<metrics['h']:
+                gaps = inks = faded = kept = 0
+                for cy in range(1,int(t['h'])-1,2):
+                    for cx in range(1,int(t['w'])-1,2):
+                        point = (int(x+(t['x']+cx)*cssScale),int(y+top+(t['y']+cy)*cssScale))
+                        a,b = protected.getpixel(point),original.getpixel(point)
+                        if all(abs(channel-34)<2 for channel in b):
+                            gaps += 1
+                            faded += max(abs(a[i]-b[i]) for i in range(3))>15
+                        if min(b)>245:
+                            inks += 1
+                            kept += max(abs(a[i]-b[i]) for i in range(3))<6
+                assert gaps>30 and faded/gaps>.85, ('Text still has opaque black rectangles',gaps,faded)
+                assert inks>10 and kept/inks>.95, ('Glyphs faded or changed colour',inks,kept)
+                print('PASS:',label,'text gaps transparent, solid glyphs preserved',flush=True)
             print('PASS:',label,'gray image/video pixels intact at 100%, background transparent',flush=True)
         await compare('initial')
         # CSS transforms do not emit DOM mutations on each frame or resize.

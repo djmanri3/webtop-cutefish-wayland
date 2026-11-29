@@ -3,10 +3,12 @@
 #include <chrono>
 #include <map>
 #include <string>
+#include <vector>
 #include "base/geometry.h"
 #include "base/region.h"
 #include "base/signal.h"
 #include "schema.h"
+#include "render/crystal_text.h"
 namespace cutefish::crystal {
 // Ephemeral DOM geometry, never persisted with visual preferences.
 class BrowserRegions {
@@ -21,6 +23,7 @@ public:
     void expire(Clock::time_point now = Clock::now());
     base::Region transparent(uint64_t id) const;
     std::string status() const;
+    std::vector<render::CrystalTextRun> text(uint64_t id) const;
     base::Signal<uint64_t> changed;
 private:
     struct Window {
@@ -28,6 +31,7 @@ private:
         base::Size size;
         base::Rect body;
         base::Region transparent;
+        std::vector<render::CrystalTextRun> text;
         bool ready = false;
         bool active = false;
         Clock::time_point updated;

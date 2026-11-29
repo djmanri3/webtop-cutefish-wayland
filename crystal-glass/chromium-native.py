@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Geometry-only Chromium native messaging bridge; no network listener or CDP."""
+"""Geometry/colour Chromium native messaging bridge; no network listener or CDP."""
 import json
 import os
 from pathlib import Path

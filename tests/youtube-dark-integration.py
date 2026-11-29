@@ -90,6 +90,7 @@ async def run():
                 await asyncio.sleep(.2)
             print('STATUS BEFORE PIXELS',status(),flush=True)
             assert status()['protected']>=1, 'No valid YouTube geometry after settling'
+            assert status().get('textRectangles',0)>0, 'YouTube text colour geometry missing'
             glass=screenshot('actual-youtube-dark-protected.png')
             update({'enabled':False});await asyncio.sleep(.3)
             original=screenshot('actual-youtube-dark-original.png')

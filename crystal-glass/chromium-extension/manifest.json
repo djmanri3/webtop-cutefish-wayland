@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Crystal Glass for YouTube",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Protect YouTube media and text while applying native Crystal Glass to page backgrounds.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnxDjkyCr8bL1FlD4SwN9UJ504Qm29yEczglJ87bKHiFwW+C5wUYkhmaMRe11ywtGT9yEgtXBzPbBt5qFo4S4wIDWum+UERAS5I+nctTB1SSEJVYO/KrZDNKRdS5V0wKjoNZLHi3UBNJB9qCkGbxWe9sNehpkDO8YR0J+mPibWeTL+YMrDtUt6hVepEghMdIXh4wYf5FNA2Hf8XZ+7m07uc3JCkinkKqkbEKnkD9CbQlQJGOVfpLNfsfB7doNQ8y/hSHwfJIKVOUY/Zz8ERjCiYdN1dMmXbPbpd1h3CK3Wh/+EXW8ZG2jo5u1kdPy3414O9fTuNjcR8B1gbHxa5rX7wIDAQAB",
   "permissions": [

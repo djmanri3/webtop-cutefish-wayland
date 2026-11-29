@@ -75,6 +75,27 @@ index a2c0be0..610c896 100644
  
      std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
      std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+diff --git a/src/render/crystal_text.h b/src/render/crystal_text.h
+new file mode 100644
+index 0000000..49bfb01
+--- /dev/null
++++ b/src/render/crystal_text.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include <array>
++#include "base/geometry.h"
++namespace cutefish::render {
++struct CrystalTextColors {
++    std::array<float, 3> background{}, foreground{};
++    friend bool operator==(const CrystalTextColors &, const CrystalTextColors &) = default;
++};
++struct CrystalTextRun {
++    base::Rect rect;
++    CrystalTextColors colors;
++    friend bool operator==(const CrystalTextRun &, const CrystalTextRun &) = default;
++};
++}
 diff --git a/src/render/egl_dmabuf_importer.cpp b/src/render/egl_dmabuf_importer.cpp
 index a8a3070..18740e0 100644
 --- a/src/render/egl_dmabuf_importer.cpp
@@ -126,19 +147,22 @@ index e5565de..14fdf5f 100644
  {
  public:
 diff --git a/src/render/egl_renderer.cpp b/src/render/egl_renderer.cpp
-index 161e178..918b4fb 100644
+index 161e178..ae9f117 100644
 --- a/src/render/egl_renderer.cpp
 +++ b/src/render/egl_renderer.cpp
-@@ -133,6 +133,8 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
+@@ -133,6 +133,11 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
      uniforms.alpha = program.uniform("uAlpha");
      uniforms.swizzle = program.uniform("uSwizzle");
      uniforms.hasAlpha = program.uniform("uHasAlpha");
 +    uniforms.crystalBackgroundOpacity = program.uniform("uCrystalBackgroundOpacity");
 +    uniforms.crystalTexel = program.uniform("uCrystalTexel");
++    uniforms.crystalText = program.uniform("uCrystalText");
++    uniforms.crystalTextBackground = program.uniform("uCrystalTextBackground");
++    uniforms.crystalTextForeground = program.uniform("uCrystalTextForeground");
      // The sampler always reads unit 0.
      glUseProgram(program);
      glUniform1i(uniforms.texture, 0);
-@@ -965,7 +967,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
+@@ -965,7 +970,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
      glBindTexture(glTexture->target(), glTexture->name());
      const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
      // An XRGB buffer drawn whole shades to alpha 1; blending it only costs a read.
@@ -146,11 +170,11 @@ index 161e178..918b4fb 100644
 +    // EGLImage imports may be entire accelerated application windows, not
 +    // just video. Apply the neutral-tone rule to both texture targets.
 +    const float backgroundOpacity = glTexture->videoContent ? 1.0f : crystalBackgroundOpacity;
-+    const bool opaque = backgroundOpacity >= 1.0f && !hasAlpha && (alpha >= 1 || overwriteOpaque)
++    const bool opaque = !crystalText && backgroundOpacity >= 1.0f && !hasAlpha && (alpha >= 1 || overwriteOpaque)
              && m_roundedClips.empty() && m_outlineWidth <= 0;
      // Scaled in the blend stage with alpha kept at 1: a blur reading alpha
      // below 1 lets the sharp backdrop through.
-@@ -986,6 +991,12 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
+@@ -986,6 +994,17 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
          uniforms.lastHasAlpha = float(hasAlpha);
      }
  
@@ -158,21 +182,29 @@ index 161e178..918b4fb 100644
 +        glUniform1f(uniforms.crystalBackgroundOpacity, backgroundOpacity);
 +        uniforms.lastCrystalBackgroundOpacity = backgroundOpacity;
 +    }
++    glUniform1f(uniforms.crystalText, crystalText ? 1.0f : 0.0f);
++    if (crystalText) {
++        glUniform3fv(uniforms.crystalTextBackground, 1, crystalText->background.data());
++        glUniform3fv(uniforms.crystalTextForeground, 1, crystalText->foreground.data());
++    }
 +    glUniform2f(uniforms.crystalTexel, 1.0f / glTexture->size().width(),
 +                1.0f / glTexture->size().height());
      const GLuint positionAttr = GlProgram::kPositionAttribute;
      const GLuint coordAttr = GlProgram::kTexCoordAttribute;
      glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);
 diff --git a/src/render/egl_renderer.h b/src/render/egl_renderer.h
-index 207f303..a361964 100644
+index 207f303..6c7e2c0 100644
 --- a/src/render/egl_renderer.h
 +++ b/src/render/egl_renderer.h
-@@ -192,9 +192,12 @@ private:
+@@ -192,9 +192,15 @@ private:
          GLint alpha = -1;
          GLint swizzle = -1;
          GLint hasAlpha = -1;
 +        GLint crystalBackgroundOpacity = -1;
 +        GLint crystalTexel = -1;
++        GLint crystalText = -1;
++        GLint crystalTextBackground = -1;
++        GLint crystalTextForeground = -1;
          float lastAlpha = -1;
          float lastSwizzle = -1;
          float lastHasAlpha = -1;
@@ -181,29 +213,62 @@ index 207f303..a361964 100644
      void resolveTextureUniforms(TextureUniforms &uniforms, const GlProgram &program);
      void drawTextureMappedF(Texture *texture, const base::RectF &target, float alpha,
 diff --git a/src/render/renderer.h b/src/render/renderer.h
-index 3503511..f0a5e73 100644
+index 3503511..fbe7315 100644
 --- a/src/render/renderer.h
 +++ b/src/render/renderer.h
-@@ -185,6 +185,8 @@ public:
+@@ -18,6 +18,7 @@
+ 
+ 
+ #include "render/dmabuf.h"
++#include "render/crystal_text.h"
+ #include "render/glass.h"
+ #include "render/output_render_context.h"
+ #include "render/presentation.h"
+@@ -185,6 +186,9 @@ public:
  
      // Multiplies the opacity of every surface and colour drawn.
      float opacityScale = 1;
 +    // Scoped by SurfaceNode; 1 bypasses selective background processing.
 +    float crystalBackgroundOpacity = 1;
++    std::optional<CrystalTextColors> crystalText;
      // An opaque texture drawn at an opacity below 1 then replaces the pixels
      // under it, scaled, instead of blending.
      bool overwriteOpaque = false;
 diff --git a/src/render/shaders/external_fragment_shader.glsl b/src/render/shaders/external_fragment_shader.glsl
-index b481da8..b64ac59 100644
+index b481da8..26010df 100644
 --- a/src/render/shaders/external_fragment_shader.glsl
 +++ b/src/render/shaders/external_fragment_shader.glsl
-@@ -3,8 +3,46 @@ uniform samplerExternalOES uTexture;
+@@ -3,8 +3,74 @@ uniform samplerExternalOES uTexture;
  uniform float uAlpha;
  uniform float uHasAlpha;
  
 +uniform float uCrystalBackgroundOpacity;
 +
 +uniform vec2 uCrystalTexel;
++
++uniform float uCrystalText;
++uniform vec3 uCrystalTextBackground;
++uniform vec3 uCrystalTextForeground;
++
++vec4 crystalTextColor(vec3 rgb, float alpha) {
++    vec3 bg = uCrystalTextBackground, fg = uCrystalTextForeground;
++    vec3 contrast = fg - bg;
++    vec3 useful = step(vec3(0.015), abs(contrast));
++    vec3 divisor = mix(vec3(1.0), contrast, useful);
++    vec3 channelCoverage = ((rgb / max(alpha, 0.0001) - bg) / divisor) * useful;
++    float coverage = clamp(max(max(channelCoverage.r, channelCoverage.g), channelCoverage.b), 0.0, 1.0);
++    // Unknown colours (overlapping content, stale style, shadows) stay original.
++    vec3 expected = mix(bg, fg, coverage);
++    vec3 error = abs(rgb / max(alpha, 0.0001) - expected);
++    if (max(max(error.r, error.g), error.b) > 0.035)
++        return vec4(rgb, alpha);
++    // Remove the known matte, preserving the client's actual antialiased RGB.
++    vec3 ink = max(rgb - bg * alpha * (1.0-coverage), vec3(0.0));
++    float backgroundAlpha = alpha * (1.0-coverage) * uCrystalBackgroundOpacity;
++    return vec4(ink + bg * backgroundAlpha, alpha * coverage + backgroundAlpha);
++}
++
++
 +
 +vec3 crystalColor(vec4 texel) {
 +    return texel.rgb / max(mix(1.0, texel.a, uHasAlpha), 0.0001);
@@ -240,22 +305,50 @@ index b481da8..b64ac59 100644
      vec4 texel = texture2D(uTexture, vTexCoord);
      float a = mix(1.0, texel.a, uHasAlpha);
 -    gl_FragColor = vec4(texel.rgb, a) * uAlpha;
++    if (uCrystalText > 0.5) {
++        gl_FragColor = crystalTextColor(texel.rgb, a) * uAlpha;
++        return;
++    }
 +    float opacity = 1.0;
 +    if (uCrystalBackgroundOpacity < 1.0)
 +        opacity = mix(1.0, uCrystalBackgroundOpacity, crystalBackgroundMask(texel));
 +    gl_FragColor = vec4(texel.rgb, a) * (uAlpha * opacity);
  }
 diff --git a/src/render/shaders/texture_fragment_shader.glsl b/src/render/shaders/texture_fragment_shader.glsl
-index 6730d8d..04156e5 100644
+index 6730d8d..96c0022 100644
 --- a/src/render/shaders/texture_fragment_shader.glsl
 +++ b/src/render/shaders/texture_fragment_shader.glsl
-@@ -4,9 +4,47 @@ uniform float uAlpha;
+@@ -4,9 +4,75 @@ uniform float uAlpha;
  uniform float uSwizzle;
  uniform float uHasAlpha;
  
 +uniform float uCrystalBackgroundOpacity;
 +
 +uniform vec2 uCrystalTexel;
++
++uniform float uCrystalText;
++uniform vec3 uCrystalTextBackground;
++uniform vec3 uCrystalTextForeground;
++
++vec4 crystalTextColor(vec3 rgb, float alpha) {
++    vec3 bg = uCrystalTextBackground, fg = uCrystalTextForeground;
++    vec3 contrast = fg - bg;
++    vec3 useful = step(vec3(0.015), abs(contrast));
++    vec3 divisor = mix(vec3(1.0), contrast, useful);
++    vec3 channelCoverage = ((rgb / max(alpha, 0.0001) - bg) / divisor) * useful;
++    float coverage = clamp(max(max(channelCoverage.r, channelCoverage.g), channelCoverage.b), 0.0, 1.0);
++    // Unknown colours (overlapping content, stale style, shadows) stay original.
++    vec3 expected = mix(bg, fg, coverage);
++    vec3 error = abs(rgb / max(alpha, 0.0001) - expected);
++    if (max(max(error.r, error.g), error.b) > 0.035)
++        return vec4(rgb, alpha);
++    // Remove the known matte, preserving the client's actual antialiased RGB.
++    vec3 ink = max(rgb - bg * alpha * (1.0-coverage), vec3(0.0));
++    float backgroundAlpha = alpha * (1.0-coverage) * uCrystalBackgroundOpacity;
++    return vec4(ink + bg * backgroundAlpha, alpha * coverage + backgroundAlpha);
++}
++
++
 +
 +vec3 crystalColor(vec4 texel) {
 +    return texel.rgb / max(mix(1.0, texel.a, uHasAlpha), 0.0001);
@@ -293,6 +386,10 @@ index 6730d8d..04156e5 100644
      vec3 rgb = mix(texel.rgb, texel.bgr, uSwizzle);
      float a = mix(1.0, texel.a, uHasAlpha);
 -    gl_FragColor = vec4(rgb, a) * uAlpha;
++    if (uCrystalText > 0.5) {
++        gl_FragColor = crystalTextColor(rgb, a) * uAlpha;
++        return;
++    }
 +    float opacity = 1.0;
 +    if (uCrystalBackgroundOpacity < 1.0)
 +        opacity = mix(1.0, uCrystalBackgroundOpacity, crystalBackgroundMask(texel));
@@ -312,10 +409,10 @@ index fcbb6e6..ae336e6 100644
      const char *label = nullptr;
  };
 diff --git a/src/scene/surface_node.cpp b/src/scene/surface_node.cpp
-index 48d8a95..1e1843b 100644
+index 48d8a95..9155e78 100644
 --- a/src/scene/surface_node.cpp
 +++ b/src/scene/surface_node.cpp
-@@ -14,6 +14,31 @@ SurfaceNode::SurfaceNode(std::string name)
+@@ -14,6 +14,47 @@ SurfaceNode::SurfaceNode(std::string name)
  
  SurfaceNode::~SurfaceNode() = default;
  
@@ -344,10 +441,26 @@ index 48d8a95..1e1843b 100644
 +    notifyChanged();
 +}
 +
++void SurfaceNode::setBrowserBackground(bool managed, const base::Region &transparent,
++                                      const std::vector<render::CrystalTextRun> &text)
++{
++    if (m_browserManaged == managed && m_browserTransparent == transparent && m_browserText == text) return;
++    m_browserManaged = managed; m_browserTransparent = transparent; m_browserText = text;
++    m_browserTextCoverage.clear(); m_browserTextGroups.clear();
++    for (const auto &run : text) {
++        m_browserTextCoverage |= base::Region(run.rect);
++        auto found = std::find_if(m_browserTextGroups.begin(), m_browserTextGroups.end(),
++            [&](const auto &group) { return group.first == run.colors; });
++        if (found == m_browserTextGroups.end()) m_browserTextGroups.emplace_back(run.colors, base::Region(run.rect));
++        else found->second |= base::Region(run.rect);
++    }
++    notifyChanged();
++}
++
  void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
  {
      const bool mappingChanged = bool(m_texture) != bool(texture);
-@@ -87,13 +112,49 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -87,13 +128,58 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      if (!m_texture || absoluteGeometry.isEmpty() || (isPromotedToOverlay() && !renderer.capturing))
          return;
      if (!renderer.drawsInto(absoluteGeometry)) {
@@ -368,7 +481,10 @@ index 48d8a95..1e1843b 100644
 +        auto content = m_contentShape ? (*m_contentShape & base::Region(bounds)) : base::Region(bounds);
 +        const auto offset = absoluteGeometry.topLeft() - owner->absoluteGeometry().topLeft();
 +        auto backgrounds = owner->m_browserTransparent.translated(-offset.x(), -offset.y()) & content;
-+        auto foreground = content - backgrounds;
++        auto foreground = content - backgrounds
++            - (owner->m_browserTextCoverage.translated(-offset.x(), -offset.y()) & content);
++        const auto savedText = renderer.crystalText;
++        renderer.crystalText.reset();
 +        const auto draw = [&](const base::Region &region, float opacity) {
 +            std::vector<render::Renderer::MappedRect> mapped;
 +            for (const auto &rect : region) {
@@ -386,6 +502,12 @@ index 48d8a95..1e1843b 100644
 +        renderer.crystalBackgroundOpacity = 1;
 +        draw(backgrounds, owner->m_forcedOpacity);
 +        draw(foreground, 1);
++        renderer.crystalBackgroundOpacity = owner->m_forcedOpacity;
++        for (const auto &[colors, region] : owner->m_browserTextGroups) {
++            renderer.crystalText = colors;
++            draw(region.translated(-offset.x(), -offset.y()) & content, 1);
++        }
++        renderer.crystalText = savedText;
 +        renderer.crystalBackgroundOpacity = savedBackgroundOpacity;
 +        if (contentAlpha() > 0) renderer.recordPresentation(m_presentationContent, absoluteGeometry);
 +        return;
@@ -399,7 +521,7 @@ index 48d8a95..1e1843b 100644
      if (m_contentShape) {
          const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
          for (const auto &rect : region) {
-@@ -104,7 +165,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -104,7 +190,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      } else {
          renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
      }
@@ -409,7 +531,7 @@ index 48d8a95..1e1843b 100644
          renderer.recordPresentation(m_presentationContent, absoluteGeometry);
  }
  
-@@ -115,8 +177,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
+@@ -115,8 +202,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
          return;
      if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
          return;
@@ -421,10 +543,10 @@ index 48d8a95..1e1843b 100644
  }
  
 diff --git a/src/scene/surface_node.h b/src/scene/surface_node.h
-index 4e3b7c8..49fdfcb 100644
+index 4e3b7c8..535b8c5 100644
 --- a/src/scene/surface_node.h
 +++ b/src/scene/surface_node.h
-@@ -58,20 +58,32 @@ public:
+@@ -58,20 +58,30 @@ public:
      void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
                             const ui::Path &shape = {});
  
@@ -437,10 +559,8 @@ index 4e3b7c8..49fdfcb 100644
 +        const auto *owner = forcedGlassOwner();
 +        return owner && owner->m_forcedBackgroundOnly;
 +    }
-+    void setBrowserBackground(bool managed, const base::Region &transparent) {
-+        if (m_browserManaged == managed && m_browserTransparent == transparent) return;
-+        m_browserManaged = managed; m_browserTransparent = transparent; notifyChanged();
-+    }
++    void setBrowserBackground(bool managed, const base::Region &transparent,
++                              const std::vector<render::CrystalTextRun> &text = {});
 +    bool hasBackgroundBlur() const { return !backgroundBlurRect().isEmpty(); }
      bool readsBackgroundBlur() const
      {
@@ -464,7 +584,7 @@ index 4e3b7c8..49fdfcb 100644
      bool readsSubsurfaceBlur() const
      {
          return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
-@@ -86,7 +98,13 @@ public:
+@@ -86,7 +96,13 @@ public:
      void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
      bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
  
@@ -479,7 +599,7 @@ index 4e3b7c8..49fdfcb 100644
  
      void setAlpha(float alpha)
      {
-@@ -101,7 +119,7 @@ public:
+@@ -101,7 +117,7 @@ public:
  
      void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
  
@@ -488,7 +608,7 @@ index 4e3b7c8..49fdfcb 100644
  
      void setContentShape(std::optional<base::Region> shape)
      {
-@@ -124,7 +142,7 @@ public:
+@@ -124,7 +140,7 @@ public:
      {
          if (!m_texture)
              return Content::None;
@@ -497,7 +617,7 @@ index 4e3b7c8..49fdfcb 100644
                                                                       : Content::Translucent;
      }
  
-@@ -136,6 +154,14 @@ protected:
+@@ -136,6 +152,17 @@ protected:
      void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
  
  private:
@@ -509,6 +629,9 @@ index 4e3b7c8..49fdfcb 100644
 +    bool m_forcedBackgroundOnly = false;
 +    bool m_browserManaged = false;
 +    base::Region m_browserTransparent;
++    std::vector<render::CrystalTextRun> m_browserText;
++    base::Region m_browserTextCoverage;
++    std::vector<std::pair<render::CrystalTextColors, base::Region>> m_browserTextGroups;
      base::Rect m_subsurfaceBlurRect;
      int m_subsurfaceBlurRadius = 0;
      ui::Path m_subsurfaceBlurShape;
@@ -546,7 +669,7 @@ index f7b9ad3..e9f7cc1 100644
      m_rootSurface = nullptr;
      m_manager->destroyWindow(this);
 diff --git a/src/wm/window_visual_controller.cpp b/src/wm/window_visual_controller.cpp
-index 7e1f913..3015817 100644
+index 7e1f913..629bcf3 100644
 --- a/src/wm/window_visual_controller.cpp
 +++ b/src/wm/window_visual_controller.cpp
 @@ -7,6 +7,9 @@
@@ -621,7 +744,7 @@ index 7e1f913..3015817 100644
 +        browser.window(m_window->id(), m_window->applicationId(), m_window->title(), surface->contentSize(),
 +                       m_window->isActive(), body);
 +        surface->node()->setBrowserBackground(settings.values()["chromiumIntegration"].toBool()
-+                && crystal::BrowserRegions::isChromium(m_window->applicationId()), browser.transparent(m_window->id()));
++                && crystal::BrowserRegions::isChromium(m_window->applicationId()), browser.transparent(m_window->id()), browser.text(m_window->id()));
 +        surface->node()->setForcedGlass(crystalEligible(*m_window)
 +                ? base::Rect(surface->contentSize()) : base::Rect(),
 +                settings.radius(), settings.glass(), settings.opacity(),

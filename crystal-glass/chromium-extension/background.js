@@ -39,10 +39,10 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   Promise.all([chrome.tabs.get(sender.tab.id), chrome.tabs.getZoom(sender.tab.id), chrome.windows.get(id)]).then(([tab, zoom, window]) => {
     if (!tab.active || windows.get(id) !== state || state.serial !== serial) return;
     const data = message.data;
-    // Keep the bridge geometry-only: no URL, cookies, images, video or DOM text.
+    // Keep the bridge limited to geometry/colours: no URL, cookies, images, video or DOM text.
     send({op: 'regions', key: key(id), title: data.title, zoom, focused: window.focused, capturedAt: data.capturedAt,
       width: data.width, height: data.height, outerWidth: data.outerWidth,
-      outerHeight: data.outerHeight, backgrounds: data.backgrounds, protected: data.protected});
+      outerHeight: data.outerHeight, backgrounds: data.backgrounds, protected: data.protected, text: data.text});
   }).catch(() => clear(id));
 });
 chrome.tabs.onActivated.addListener(({windowId, tabId}) => {
