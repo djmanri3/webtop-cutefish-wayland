@@ -1,3 +1,9 @@
+cutefish-compositor (1.0-1+crystalglass.2) unstable; urgency=medium
+
+  * Give the settings header a full-width input area so close and minimize work.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 18:00:00 +0100
+
 cutefish-compositor (1.0-1+crystalglass.1) unstable; urgency=medium
 
   * Build upstream 1c0a077 with Selkies remote output and Crystal Glass.

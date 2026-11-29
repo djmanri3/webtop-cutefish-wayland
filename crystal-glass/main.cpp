@@ -25,7 +25,10 @@ int main(int argc, char **argv) {
     window.resize({660, 780}); window.setMinimumSize({520, 420});
     window.onCloseRequested = [&] { app.quit(); };
     auto root = std::make_unique<ui::Column>();
-    root->addChild<ui::WindowHeader>()->setContent<ui::Label>("Crystal Glass Settings");
+    auto header = root->addChild<ui::WindowHeader>();
+    // WindowHeader's size hint has zero width; its buttons need a hit-testable area.
+    header->setLayoutHints({.fillWidth = true});
+    header->setContent<ui::Label>("Crystal Glass Settings");
     auto scroll = root->addChild<ui::ScrollView>();
     scroll->setLayoutHints({.fillWidth = true, .fillHeight = true});
     auto content = scroll->setContent<ui::Column>();
