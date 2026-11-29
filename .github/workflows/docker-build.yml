@@ -55,7 +55,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build and push Docker image arm64
-        uses: docker/build-push-action@v8
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
