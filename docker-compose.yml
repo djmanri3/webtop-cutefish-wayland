@@ -1,0 +1,26 @@
+services:
+  cutefish:
+    image: cutefish-webtop:local
+    build:
+      context: .
+      args:
+        BUILD_JOBS: ${BUILD_JOBS:-4}
+    ports:
+      - "${WEBTOP_BIND:-0.0.0.0}:${WEBTOP_PORT:-3001}:3001"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Europe/Madrid}
+      PASSWORD: ""
+      SELKIES_ENABLE_BASIC_AUTH: "false"
+      SELKIES_FRAMERATE: "60-60"
+      SELKIES_MANUAL_RESOLUTION: "false"
+      SELKIES_MANUAL_WIDTH: "0"
+      SELKIES_MANUAL_HEIGHT: "0"
+    volumes:
+      - cutefish-config:/config
+    shm_size: 1gb
+    restart: unless-stopped
+    stop_grace_period: 15s
+volumes:
+  cutefish-config:

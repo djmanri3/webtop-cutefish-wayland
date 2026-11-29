@@ -1,0 +1,52 @@
+# Webtop's official streaming base: Selkies + Pixelflux + s6 + nginx.
+ARG WEBTOP_BASE=ghcr.io/linuxserver/baseimage-selkies:debiantrixie@sha256:fd79232cd3b1ce0810ab84494fc0cc79e297981fd42101d74aab673f969574cb
+FROM ${WEBTOP_BASE} AS desktop
+ENV DEBIAN_FRONTEND=noninteractive
+COPY docker/cutefish.asc /etc/apt/keyrings/cutefish.asc
+RUN echo 'deb [signed-by=/etc/apt/keyrings/cutefish.asc] https://download.cutefish.org/debian trixie-nightly main' > /etc/apt/sources.list.d/cutefish.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+       cutefish-compositor cutefish-core cutefish-filemanager cutefish-settings \
+       cutefish-terminal cutefish-icon-theme cutefish-wallpapers cutefish-calculator \
+       cutefish-text-editor cutefish-preview cutefish-system-monitor \
+       xdg-desktop-portal-cutefish xwayland adwaita-icon-theme \
+       fonts-inter fonts-noto-core fonts-noto-mono fonts-noto-color-emoji \
+       dbus dbus-x11 libegl-mesa0 libgl1-mesa-dri locales procps \
+    && sed -i 's/# es_ES.UTF-8 UTF-8/es_ES.UTF-8 UTF-8/' /etc/locale.gen \
+    && locale-gen && rm -rf /var/lib/apt/lists/*
+
+FROM desktop AS builder
+ARG COMPOSITOR_REF=1c0a07717e147d625dcd5cc7014a6af329006dcd
+ARG BUILD_JOBS=4
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake ninja-build pkg-config g++ \
+    libwayland-dev libwayland-bin wayland-protocols libseat-dev libdrm-dev \
+    libgbm-dev libegl-dev libgles-dev libxkbcommon-dev libinput-dev libudev-dev \
+    libpam0g-dev libpipewire-0.3-dev libspa-0.2-dev libsystemd-dev \
+    libharfbuzz-dev libfreetype-dev libfontconfig-dev libicu-dev \
+    libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-sync-dev
+WORKDIR /src
+RUN git init && git remote add origin https://github.com/cutefishos/cutefish-compositor.git \
+    && git fetch --depth 1 origin "${COMPOSITOR_REF}" && git checkout --detach FETCH_HEAD
+COPY patches /patches
+RUN git apply /patches/remote.patch \
+    && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_INSTALL_PREFIX=/usr -DBUILD_TESTING=OFF \
+    && cmake --build build --target cutefish-compositor --parallel "${BUILD_JOBS}"
+
+FROM desktop
+RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/build/cutefish-compositor /usr/bin/cutefish-compositor
+COPY docker/chromium-flags /etc/chromium.d/webtop
+COPY docker/startwm_wayland.sh /defaults/startwm_wayland.sh
+COPY docker/healthcheck.sh /usr/local/bin/cutefish-healthcheck
+RUN install -d /usr/local/libexec \
+    && mv /usr/local/bin/selkies-proot /usr/local/libexec/selkies-proot-upstream \
+    && chmod +x /defaults/startwm_wayland.sh /usr/local/bin/cutefish-healthcheck
+COPY --chmod=755 docker/selkies-proot /usr/local/bin/selkies-proot
+ENV TITLE="Cutefish Webtop" LANG=es_ES.UTF-8 \
+    PIXELFLUX_WAYLAND=true CUTEFISH_HOST_WAYLAND=wayland-1 \
+    LIBGL_ALWAYS_SOFTWARE=1 SELKIES_DESKTOP=false \
+    SELKIES_MANUAL_RESOLUTION=false
+# The base image owns ENTRYPOINT (/init), auth, audio, ports 3000/3001 and /config.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=3 CMD ["/usr/local/bin/cutefish-healthcheck"]

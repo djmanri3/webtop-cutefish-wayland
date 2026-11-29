@@ -1,0 +1,7 @@
+.work
+.git
+.env
+config
+*.log
+tests
+README.md
