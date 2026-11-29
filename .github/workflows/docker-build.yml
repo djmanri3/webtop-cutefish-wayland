@@ -8,7 +8,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: djmanri3/webtop-cutefish-wayland
+  IMAGE_NAME: djmanri3/debian-cutefish
 
 jobs:
   build-and-push:
