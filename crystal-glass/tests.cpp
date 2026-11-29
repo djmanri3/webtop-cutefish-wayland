@@ -4,6 +4,9 @@
 #include "scene/scene.h"
 #include "scene/surface_node.h"
 #include "render/egl_renderer.h"
+#include "render/egl_dmabuf_importer.h"
+#include <GLES2/gl2ext.h>
+#include <drm_fourcc.h>
 #include "compositor/compositor.h"
 #include "compositor/surface.h"
 #include "compositor/shm_pool.h"
@@ -169,8 +172,67 @@ int main(int argc, char **argv) {
         painted.setAlpha(.5f); painted.render(*renderer); color = read(14,14);
         check(color[0] > 100 && color[0] < 150 && color[2] > 100,
               "client opacity still applies to protected content");
+        // Regression: all corners contain colour, while the body contains
+        // the entire neutral ramp. Corner-based palette matching must not veto it.
+        painted.setAlpha(1);
+        render::GlassParams plain;
+        plain.enabled = false; plain.plainSigma = 0; plain.ignoresOpaqueBackdrop = true;
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            auto *p = pixels.data() + (y * 64 + x) * 4;
+            p[0] = p[1] = p[2] = (x / 4) * 17; p[3] = 255;
+            if ((x < 8 || x >= 56) && (y < 8 || y >= 56)) {
+                p[0] = 255; p[1] = p[2] = 0;
+            }
+        }
+        check(renderer->updateTexture(painted.texture(), pixels.data(), 256, render::PixelFormat::Rgba8888),
+              "neutral ramp upload");
+        painted.setForcedGlass({0,0,64,64}, 0, plain, .5f, true);
+        const auto checkRamp = [&] {
+            for (int x = 2; x < 64; x += 4) {
+                auto gray = read(x,40);
+                check(int(gray[2]) - int(gray[0]) > 90,
+                      "black, dark grey, mid grey, light grey and white backgrounds fade despite coloured corners");
+            }
+            auto red = read(4,4);
+            check(red[0] > 250 && red[2] < 3, "coloured image corner remains opaque");
+        };
+        renderer->clear({0,0,1,1}); painted.render(*renderer); checkRamp();
+        check(render::isYuvVideoFormat(DRM_FORMAT_NV12) && render::isYuvVideoFormat(DRM_FORMAT_P010),
+              "separate YUV video formats recognised");
+        check(!render::isYuvVideoFormat(DRM_FORMAT_ARGB8888)
+              && !render::isYuvVideoFormat(DRM_FORMAT_XRGB2101010),
+              "accelerated RGB application buffers are not mistaken for video");
+        // Use a real external EGLImage: all DMA-BUF imports use this sampler,
+        // including full application windows, so skipping it broke gray backgrounds.
+        auto source = painted.takeTexture();
+        auto *glSource = dynamic_cast<render::GlTexture *>(source.get());
+        auto createImage = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
+        auto bindImage = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+        check(glSource && createImage && bindImage, "external texture test support");
+        const EGLint attributes[] = {EGL_GL_TEXTURE_LEVEL_KHR, 0, EGL_NONE};
+        auto image = createImage(renderer->eglDisplay(), eglGetCurrentContext(), EGL_GL_TEXTURE_2D_KHR,
+                                 reinterpret_cast<EGLClientBuffer>(uintptr_t(glSource->name())), attributes);
+        check(image != EGL_NO_IMAGE_KHR, "create real EGLImage");
+        GLuint externalName; glGenTextures(1, &externalName);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, externalName);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        bindImage(GL_TEXTURE_EXTERNAL_OES, image);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+        check(glGetError() == GL_NO_ERROR, "external EGLImage binding");
+        auto external = std::make_shared<render::EglImageTexture>(glSource->context(), image,
+                                    externalName, base::Size(64,64), render::PixelFormat::Rgba8888);
+        painted.setTexture(external);
+        renderer->clear({0,0,1,1}); painted.render(*renderer); checkRamp();
+        external->videoContent = true;
+        renderer->clear({0,0,1,1}); painted.render(*renderer);
+        auto videoGray = read(30,40);
+        check(std::abs(int(videoGray[0]) - int(videoGray[2])) < 3,
+              "identified separate video stays opaque even when grey");
         renderer->endFrame();
-        painted.setTexture({}); renderer->releaseTarget(target.get());
+        painted.setTexture({}); external.reset(); source.reset(); renderer->releaseTarget(target.get());
         std::cout << "Crystal Glass: configuration, live window policy, damage, subsurfaces and EGL pixels passed\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -21,18 +21,17 @@ index 26d0436..2643bd4 100644
 +target_link_libraries(cutefish-shell PRIVATE PkgConfig::PipeWire)
 +target_link_libraries(cutefish-compositor PRIVATE cutefish-crystal-glass)
 diff --git a/src/compositor/surface.cpp b/src/compositor/surface.cpp
-index 9ead1e7..46c6313 100644
+index 9ead1e7..50cbd40 100644
 --- a/src/compositor/surface.cpp
 +++ b/src/compositor/surface.cpp
-@@ -681,8 +681,14 @@ void Surface::applyCachedState()
+@@ -681,8 +681,13 @@ void Surface::applyCachedState()
          m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
                                    subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
      }
 -    if (m_node)
 -        m_node->notifyDamage(damageRegion());
 +    if (m_node) {
-+        // Selective opacity samples neighbouring texels. Full surface damage
-+        // also refreshes those neighbours and cached animation snapshots.
++        // Neighbour sampling in the selective filter affects surrounding pixels.
 +        if (m_node->selectiveGlass() && !damageRegion().isEmpty())
 +            m_node->notifyChanged();
 +        else
@@ -76,8 +75,58 @@ index a2c0be0..610c896 100644
  
      std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
      std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+diff --git a/src/render/egl_dmabuf_importer.cpp b/src/render/egl_dmabuf_importer.cpp
+index a8a3070..18740e0 100644
+--- a/src/render/egl_dmabuf_importer.cpp
++++ b/src/render/egl_dmabuf_importer.cpp
+@@ -41,6 +41,24 @@ bool drmFormatHasAlpha(uint32_t format)
+ 
+ } // namespace
+ 
++bool isYuvVideoFormat(uint32_t format)
++{
++    switch (format) {
++    case DRM_FORMAT_NV12: case DRM_FORMAT_NV21:
++    case DRM_FORMAT_NV16: case DRM_FORMAT_NV61:
++    case DRM_FORMAT_NV24: case DRM_FORMAT_NV42:
++    case DRM_FORMAT_P010: case DRM_FORMAT_P012: case DRM_FORMAT_P016:
++    case DRM_FORMAT_YUYV: case DRM_FORMAT_YVYU:
++    case DRM_FORMAT_UYVY: case DRM_FORMAT_VYUY: case DRM_FORMAT_AYUV:
++    case DRM_FORMAT_YUV420: case DRM_FORMAT_YVU420:
++    case DRM_FORMAT_YUV422: case DRM_FORMAT_YVU422:
++    case DRM_FORMAT_YUV444: case DRM_FORMAT_YVU444:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ EglImageTexture::EglImageTexture(std::shared_ptr<EglContext> context, EGLImageKHR image,
+                                  uint32_t name, const base::Size &size, PixelFormat format)
+     : GlTexture(name, size, format, GL_TEXTURE_EXTERNAL_OES, std::move(context))
+@@ -219,6 +237,7 @@ std::shared_ptr<Texture> EglDmaBufImporter::import(const DmaBufAttributes &attri
+     auto texture =
+             std::make_shared<EglImageTexture>(m_context, image, name, attributes.size, format);
+     texture->inverted = attributes.yInvert;
++    texture->videoContent = isYuvVideoFormat(attributes.format);
+     return texture;
+ }
+ 
+diff --git a/src/render/egl_dmabuf_importer.h b/src/render/egl_dmabuf_importer.h
+index e5565de..14fdf5f 100644
+--- a/src/render/egl_dmabuf_importer.h
++++ b/src/render/egl_dmabuf_importer.h
+@@ -11,6 +11,8 @@
+ struct gbm_device;
+ 
+ namespace cutefish::render {
++bool isYuvVideoFormat(uint32_t format);
++
+ class EglImageTexture : public GlTexture
+ {
+ public:
 diff --git a/src/render/egl_renderer.cpp b/src/render/egl_renderer.cpp
-index 161e178..3b45ae4 100644
+index 161e178..918b4fb 100644
 --- a/src/render/egl_renderer.cpp
 +++ b/src/render/egl_renderer.cpp
 @@ -133,6 +133,8 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
@@ -94,9 +143,9 @@ index 161e178..3b45ae4 100644
      const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
      // An XRGB buffer drawn whole shades to alpha 1; blending it only costs a read.
 -    const bool opaque = !hasAlpha && (alpha >= 1 || overwriteOpaque)
-+    // External textures can contain YUV video. Conservatively keep all of
-+    // them opaque to the Crystal factor; they still obey client/animation alpha.
-+    const float backgroundOpacity = external ? 1.0f : crystalBackgroundOpacity;
++    // EGLImage imports may be entire accelerated application windows, not
++    // just video. Apply the neutral-tone rule to both texture targets.
++    const float backgroundOpacity = glTexture->videoContent ? 1.0f : crystalBackgroundOpacity;
 +    const bool opaque = backgroundOpacity >= 1.0f && !hasAlpha && (alpha >= 1 || overwriteOpaque)
              && m_roundedClips.empty() && m_outlineWidth <= 0;
      // Scaled in the blend stage with alpha kept at 1: a blur reading alpha
@@ -144,15 +193,16 @@ index 3503511..f0a5e73 100644
      // An opaque texture drawn at an opacity below 1 then replaces the pixels
      // under it, scaled, instead of blending.
      bool overwriteOpaque = false;
-diff --git a/src/render/shaders/texture_fragment_shader.glsl b/src/render/shaders/texture_fragment_shader.glsl
-index 6730d8d..22128c6 100644
---- a/src/render/shaders/texture_fragment_shader.glsl
-+++ b/src/render/shaders/texture_fragment_shader.glsl
-@@ -4,9 +4,63 @@ uniform float uAlpha;
- uniform float uSwizzle;
+diff --git a/src/render/shaders/external_fragment_shader.glsl b/src/render/shaders/external_fragment_shader.glsl
+index b481da8..b64ac59 100644
+--- a/src/render/shaders/external_fragment_shader.glsl
++++ b/src/render/shaders/external_fragment_shader.glsl
+@@ -3,8 +3,46 @@ uniform samplerExternalOES uTexture;
+ uniform float uAlpha;
  uniform float uHasAlpha;
  
 +uniform float uCrystalBackgroundOpacity;
++
 +uniform vec2 uCrystalTexel;
 +
 +vec3 crystalColor(vec4 texel) {
@@ -165,33 +215,16 @@ index 6730d8d..22128c6 100644
 +    return max(max(delta.r, delta.g), delta.b);
 +}
 +
-+float crystalDistance(vec3 a, vec3 b) {
-+    vec3 delta = abs(a - b);
-+    return max(max(delta.r, delta.g), delta.b);
-+}
-+
-+float crystalBackgroundKey(vec3 center, vec2 position) {
-+    vec4 texel = texture2D(uTexture, position);
-+    vec3 key = crystalColor(texel);
-+    float chroma = max(max(key.r, key.g), key.b) - min(min(key.r, key.g), key.b);
-+    float variation = max(
-+        crystalDistance(key, crystalColor(texture2D(uTexture, position + vec2(4.0, 2.0) * uCrystalTexel))),
-+        crystalDistance(key, crystalColor(texture2D(uTexture, position - vec2(4.0, 2.0) * uCrystalTexel))));
-+    float usable = step(0.01, mix(1.0, texel.a, uHasAlpha))
-+                 * (1.0 - smoothstep(0.025, 0.10, chroma))
-+                 * (1.0 - smoothstep(0.012, 0.055, variation));
-+    return usable * (1.0 - smoothstep(0.025, 0.08, crystalDistance(center, key)));
-+}
-+
 +float crystalBackgroundMask(vec4 texel) {
-+    // Flat neutral samples near the corners estimate the background palette.
-+    // Matching it also near glyphs avoids opaque halos around text. Dense
-+    // texture protects greyscale media; this remains a spatial approximation.
++    // Every neutral background is eligible, regardless of corner colours.
++    // Keep colour and dense image detail opaque; no semantic RGB separation
++    // is available when a client has flattened media into its window buffer.
 +    vec3 center = crystalColor(texel);
-+    float key = max(crystalBackgroundKey(center, vec2(0.08, 0.08)),
-+                    crystalBackgroundKey(center, vec2(0.92, 0.08)));
-+    key = max(key, crystalBackgroundKey(center, vec2(0.08, 0.92)));
-+    key = max(key, crystalBackgroundKey(center, vec2(0.92, 0.92)));
++    float chroma = max(max(center.r, center.g), center.b)
++                 - min(min(center.r, center.g), center.b);
++    float neutral = 1.0 - smoothstep(0.035, 0.12, chroma);
++    if (neutral <= 0.0)
++        return 0.0;
 +    float detail = smoothstep(0.055, 0.15, crystalDifference(center, vec2(2.5, 0.0)));
 +    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-2.5, 0.0)));
 +    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(0.0, 2.5)));
@@ -200,7 +233,59 @@ index 6730d8d..22128c6 100644
 +    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, -5.5)));
 +    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(7.5, -5.5)));
 +    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, 5.5)));
-+    return key * (1.0 - smoothstep(0.55, 0.80, detail / 8.0));
++    return neutral * (1.0 - smoothstep(0.55, 0.80, detail / 8.0));
++}
++
+ void shade() {
+     vec4 texel = texture2D(uTexture, vTexCoord);
+     float a = mix(1.0, texel.a, uHasAlpha);
+-    gl_FragColor = vec4(texel.rgb, a) * uAlpha;
++    float opacity = 1.0;
++    if (uCrystalBackgroundOpacity < 1.0)
++        opacity = mix(1.0, uCrystalBackgroundOpacity, crystalBackgroundMask(texel));
++    gl_FragColor = vec4(texel.rgb, a) * (uAlpha * opacity);
+ }
+diff --git a/src/render/shaders/texture_fragment_shader.glsl b/src/render/shaders/texture_fragment_shader.glsl
+index 6730d8d..04156e5 100644
+--- a/src/render/shaders/texture_fragment_shader.glsl
++++ b/src/render/shaders/texture_fragment_shader.glsl
+@@ -4,9 +4,47 @@ uniform float uAlpha;
+ uniform float uSwizzle;
+ uniform float uHasAlpha;
+ 
++uniform float uCrystalBackgroundOpacity;
++
++uniform vec2 uCrystalTexel;
++
++vec3 crystalColor(vec4 texel) {
++    return texel.rgb / max(mix(1.0, texel.a, uHasAlpha), 0.0001);
++}
++
++float crystalDifference(vec3 center, vec2 offset) {
++    vec3 delta = abs(center - crystalColor(texture2D(uTexture,
++                                      vTexCoord + offset * uCrystalTexel)));
++    return max(max(delta.r, delta.g), delta.b);
++}
++
++float crystalBackgroundMask(vec4 texel) {
++    // Every neutral background is eligible, regardless of corner colours.
++    // Keep colour and dense image detail opaque; no semantic RGB separation
++    // is available when a client has flattened media into its window buffer.
++    vec3 center = crystalColor(texel);
++    float chroma = max(max(center.r, center.g), center.b)
++                 - min(min(center.r, center.g), center.b);
++    float neutral = 1.0 - smoothstep(0.035, 0.12, chroma);
++    if (neutral <= 0.0)
++        return 0.0;
++    float detail = smoothstep(0.055, 0.15, crystalDifference(center, vec2(2.5, 0.0)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-2.5, 0.0)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(0.0, 2.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(0.0, -2.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(7.5, 5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, -5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(7.5, -5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, 5.5)));
++    return neutral * (1.0 - smoothstep(0.55, 0.80, detail / 8.0));
 +}
 +
  void shade() {
@@ -213,6 +298,19 @@ index 6730d8d..22128c6 100644
 +        opacity = mix(1.0, uCrystalBackgroundOpacity, crystalBackgroundMask(texel));
 +    gl_FragColor = vec4(rgb, a) * (uAlpha * opacity);
  }
+diff --git a/src/render/texture.h b/src/render/texture.h
+index fcbb6e6..ae336e6 100644
+--- a/src/render/texture.h
++++ b/src/render/texture.h
+@@ -41,6 +41,8 @@ public:
+ 
+     // Set by whoever filled it when every texel is opaque.
+     bool contentOpaque = false;
++    // YUV DMA-BUFs are media, unlike external RGB application buffers.
++    bool videoContent = false;
+     // A string literal, for the debug service's memory report.
+     const char *label = nullptr;
+ };
 diff --git a/src/scene/surface_node.cpp b/src/scene/surface_node.cpp
 index 48d8a95..2444971 100644
 --- a/src/scene/surface_node.cpp

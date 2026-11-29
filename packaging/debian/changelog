@@ -1,3 +1,11 @@
+cutefish-compositor (1.0-1+crystalglass.4) unstable; urgency=medium
+
+  * Remove the corner-colour veto for neutral backgrounds while protecting detail.
+  * Distinguish YUV media from RGB EGLImage application textures.
+  * Keep separate YUV media opaque and retain colour/detail protection.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 20:00:00 +0100
+
 cutefish-compositor (1.0-1+crystalglass.3) unstable; urgency=medium
 
   * Add optional selective background transparency with conservative media protection.

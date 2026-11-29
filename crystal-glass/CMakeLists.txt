@@ -10,6 +10,7 @@ install(FILES org.cutefish.CrystalGlass.xml DESTINATION ${CMAKE_INSTALL_DATADIR}
 install(FILES crystal-glass.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 option(CRYSTAL_GLASS_TESTS "Build Crystal Glass integration tests" OFF)
 if(CRYSTAL_GLASS_TESTS)
+    pkg_check_modules(CrystalTestDrm REQUIRED IMPORTED_TARGET libdrm)
     add_executable(crystal-glass-tests tests.cpp)
-    target_link_libraries(crystal-glass-tests PRIVATE cutefish-crystal-glass cutefish-wm cutefish-render)
+    target_link_libraries(crystal-glass-tests PRIVATE cutefish-crystal-glass cutefish-wm cutefish-render PkgConfig::CrystalTestDrm)
 endif()
