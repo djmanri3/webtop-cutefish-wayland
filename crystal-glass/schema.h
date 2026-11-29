@@ -17,7 +17,7 @@ inline constexpr std::array<Parameter, 12> parameters {{
     {"saturation", "Saturación", 100}, {"tint", "Tinte", 5}
 }};
 inline Value defaults() {
-    auto v = Value::object({{"enabled", true}, {"material", true},
+    auto v = Value::object({{"enabled", true}, {"material", true}, {"backgroundOnly", true},
                             {"excludedApplications", Value(Value::Array{})}});
     for (const auto &p : parameters) v.insert(p.key, p.initial);
     return v;
@@ -26,7 +26,7 @@ inline Value defaults() {
 inline bool valid(const Value &v) {
     if (!v.isObject()) return false;
     for (const auto &[key, value] : v.toObject()) {
-        if (key == "enabled" || key == "material") { if (!value.isBool()) return false; }
+        if (key == "enabled" || key == "material" || key == "backgroundOnly") { if (!value.isBool()) return false; }
         else if (key == "excludedApplications") {
             if (!value.isArray() || value.size() > 512) return false;
             for (const auto &id : value.toArray())

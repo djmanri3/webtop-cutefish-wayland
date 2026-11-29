@@ -37,6 +37,8 @@ int main(int argc, char **argv) {
     status->setWrap(true); status->setLayoutHints({.fillWidth = true});
     auto enabled = content->addChild<ui::Switch>("Activar efectos");
     auto material = content->addChild<ui::Switch>("Material Crystal Glass");
+    auto backgroundOnly = content->addChild<ui::Switch>("Transparencia sólo en fondos (aproximado)");
+    backgroundOnly->setToolTip("Conserva zonas con color o detalle. Las zonas grises lisas de imágenes pueden verse afectadas.");
     auto presets = content->addChild<ui::Row>(); presets->setSpacing(8);
     auto bus = base::dbus::Connection::session();
     auto call = [&](const std::string &method, const std::string *json = nullptr) {
@@ -70,16 +72,17 @@ int main(int argc, char **argv) {
         auto values = text ? Value::parse(*text) : std::nullopt;
         if (!values || !valid(*values)) {
             status->setText("No se puede conectar a Crystal Glass. Comprueba que el compositor compatible está en esta sesión.");
-            enabled->setEnabled(false); material->setEnabled(false); presets->setEnabled(false);
+            enabled->setEnabled(false); material->setEnabled(false); backgroundOnly->setEnabled(false); presets->setEnabled(false);
             for (auto &[key, controls] : sliders) controls.first->setEnabled(false);
             apply->setEnabled(false); reset->setEnabled(false);
             return;
         }
         status->setText("Los cambios se aplican y guardan inmediatamente.");
-        enabled->setEnabled(true); material->setEnabled(true); presets->setEnabled(true);
+        enabled->setEnabled(true); material->setEnabled(true); backgroundOnly->setEnabled(true); presets->setEnabled(true);
         apply->setEnabled(true); reset->setEnabled(true);
         enabled->setChecked((*values)["enabled"].toBool());
         material->setChecked((*values)["material"].toBool());
+        backgroundOnly->setChecked((*values)["backgroundOnly"].toBool());
         for (auto &[key, controls] : sliders) {
             controls.first->setEnabled(true);
             double v = (*values)[key].toDouble();
@@ -100,6 +103,7 @@ int main(int argc, char **argv) {
     };
     enabled->onToggled = [&](bool v) { update(Value::object({{"enabled", v}})); };
     material->onToggled = [&](bool v) { update(Value::object({{"material", v}})); };
+    backgroundOnly->onToggled = [&](bool v) { update(Value::object({{"backgroundOnly", v}})); };
     for (const auto &p : parameters) {
         std::string key = p.key;
         sliders[key].first->onMoved = [&, key](double v) { update(Value::object({{key, std::round(v)}})); };

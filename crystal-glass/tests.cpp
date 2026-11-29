@@ -43,6 +43,7 @@ int main(int argc, char **argv) {
         check(!s.update("{\"blur\":true}"), "wrong type");
         check(!s.update("{\"bogus\":1}"), "unknown key");
         check(!s.update("{\"excludedApplications\":[12]}"), "invalid IDs");
+        check(!s.update("{\"backgroundOnly\":5}"), "selective mode boolean validation");
         check(s.reset(), "defaults restored");
         scene::Scene scene; scene.setSize({128, 128});
         compositor::Compositor compositor(scene.root());
@@ -103,6 +104,14 @@ int main(int argc, char **argv) {
               "future windows inherit current settings");
         manager.destroyWindow(future);
         check(s.reset(), "restore material before pixels");
+        check(node->selectiveGlass() && child->selectiveGlass(), "selective default and subsurface inheritance");
+        revision = node->revision();
+        surface->damage({1,1,1,1}); surface->commit();
+        check(node->revision() > revision, "neighbour sampling invalidates entire surface on damage");
+        check(s.update("{\"backgroundOnly\":false}"), "uniform mode switch");
+        check(!node->selectiveGlass() && !child->selectiveGlass(), "live selective mode disable");
+        check(s.update("{\"backgroundOnly\":true}"), "selective mode switch");
+        check(node->selectiveGlass(), "live selective mode enable");
         // Pixel check uses the exact surfaceless EGL path retained by remote.patch.
         auto renderer = render::EglRenderer::createSurfaceless(); check(bool(renderer), "surfaceless EGL");
         auto target = render::EglRenderTarget::createPbuffer(renderer->eglDisplay(), renderer->eglConfig(), {128,128});
@@ -120,6 +129,46 @@ int main(int argc, char **argv) {
         painted.render(*renderer);
         unsigned char pixel[4]; glReadPixels(40, 128-40, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         check(pixel[0] > 100 && pixel[0] < 220 && pixel[2] > 230, "opaque client visibly transparent over native glass");
+        // A flat neutral background alongside colour and greyscale detail.
+        for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+            auto *p = pixels.data() + (y * 64 + x) * 4;
+            if (x >= 4 && x < 24 && y >= 4 && y < 24) {
+                p[0] = 255; p[1] = 0; p[2] = 0;
+            } else if (x >= 32) {
+                p[0] = p[1] = p[2] = ((x / 3 + y / 3) % 2) ? 0 : 255;
+            }
+        }
+        check(renderer->updateTexture(painted.texture(), pixels.data(), 256, render::PixelFormat::Rgba8888),
+              "selective test texture upload");
+        const auto read = [&](int x, int y) {
+            std::array<unsigned char, 4> result;
+            glReadPixels(16 + x, 127 - (16 + y), 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, result.data());
+            return result;
+        };
+        renderer->clear({0,0,1,1});
+        painted.setForcedGlass({0,0,64,64}, 0, s.glass(), .5f, true);
+        painted.render(*renderer);
+        auto flat = read(8,50), color = read(14,14), detail = read(45,30);
+        check(flat[0] > 100 && flat[0] < 220 && flat[2] > 230, "neutral flat background becomes translucent");
+        check(color[0] > 250 && color[1] < 3 && color[2] < 3, "chromatic image pixels remain opaque");
+        check(detail[0] < 3 && detail[1] < 3 && detail[2] < 3, "greyscale dark detail remains opaque");
+        auto lightDetail = read(48,30);
+        check(lightDetail[0] > 240, "greyscale light detail remains protected");
+        check(renderer->crystalBackgroundOpacity == 1, "selective shader state does not leak");
+        renderer->clear({0,0,1,1});
+        painted.setForcedGlass({0,0,64,64}, 0, s.glass(), .5f, false);
+        painted.render(*renderer); color = read(14,14);
+        check(color[0] > 100 && color[0] < 220 && color[2] > 80, "uniform fallback also fades media");
+        renderer->clear({0,0,1,1});
+        painted.setForcedGlass({0,0,64,64}, 0, s.glass(), 0, true);
+        painted.render(*renderer); color = read(14,14);
+        check(painted.alpha() == 0 && painted.contentAlpha() == 1 && !painted.isOpaque(),
+              "100 percent background transparency keeps conservative classification");
+        check(color[0] > 250 && color[2] < 3, "media visible at 100 percent background transparency");
+        renderer->clear({0,0,1,1});
+        painted.setAlpha(.5f); painted.render(*renderer); color = read(14,14);
+        check(color[0] > 100 && color[0] < 150 && color[2] > 100,
+              "client opacity still applies to protected content");
         renderer->endFrame();
         painted.setTexture({}); renderer->releaseTarget(target.get());
         std::cout << "Crystal Glass: configuration, live window policy, damage, subsurfaces and EGL pixels passed\n";

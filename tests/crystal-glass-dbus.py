@@ -9,7 +9,7 @@ import sys
 binary = str(Path(sys.argv[1]).resolve())
 config = Path(os.environ['XDG_CONFIG_HOME']) / 'cutefish/crystal-glass.json'
 config.parent.mkdir(parents=True, exist_ok=True)
-for content in (None, '{invalid', '{"blur":101}', '{"enabled":"yes"}'):
+for content in (None, '{invalid', '{"blur":101}', '{"enabled":"yes"}', '{"blur":25,"enabled":true}'):
     if content is None:
         config.unlink(missing_ok=True)
     else:
@@ -30,10 +30,14 @@ try:
     assert '75' in call('GetSettings')
     assert call('UpdateSettings', '{"blur":101,"transparency":15}') == '(false,)'
     assert json.loads(config.read_text()) == saved  # Transactional rejection.
+    assert call('UpdateSettings', '{"backgroundOnly":false}') == '(true,)'
+    assert json.loads(config.read_text())['backgroundOnly'] is False
+    assert call('UpdateSettings', '{"backgroundOnly":1}') == '(false,)'
+    assert call('UpdateSettings', '{"backgroundOnly":true}') == '(true,)'
     assert call('UpdateSettings', '{"material":false}') == '(true,)'
     assert call('Reset') == '(true,)'
     restored = json.loads(config.read_text())
-    assert restored['blur'] == 25 and restored['material'] is True
+    assert restored['blur'] == 25 and restored['material'] is True and restored['backgroundOnly'] is True
     # Persistence across process restart, without reusing static state.
     assert call('UpdateSettings', '{"blur":67}') == '(true,)'
 finally:

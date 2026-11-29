@@ -20,6 +20,27 @@ index 26d0436..2643bd4 100644
 +target_link_libraries(cutefish-wm PUBLIC cutefish-crystal-glass)
 +target_link_libraries(cutefish-shell PRIVATE PkgConfig::PipeWire)
 +target_link_libraries(cutefish-compositor PRIVATE cutefish-crystal-glass)
+diff --git a/src/compositor/surface.cpp b/src/compositor/surface.cpp
+index 9ead1e7..46c6313 100644
+--- a/src/compositor/surface.cpp
++++ b/src/compositor/surface.cpp
+@@ -681,8 +681,14 @@ void Surface::applyCachedState()
+         m_node->setSubsurfaceBlur(subsurfaceBlurRect().intersected(base::Rect(contentSize())),
+                                   subsurfaceBlurRadius(), subsurfaceBlurShape(), subsurfaceBlurFill());
+     }
+-    if (m_node)
+-        m_node->notifyDamage(damageRegion());
++    if (m_node) {
++        // Selective opacity samples neighbouring texels. Full surface damage
++        // also refreshes those neighbours and cached animation snapshots.
++        if (m_node->selectiveGlass() && !damageRegion().isEmpty())
++            m_node->notifyChanged();
++        else
++            m_node->notifyDamage(damageRegion());
++    }
+     if (m_compositor && m_node && m_node->isEffectivelyVisible())
+         m_compositor->scheduleRepaint();
+ }
 diff --git a/src/core/compositor_shell.cpp b/src/core/compositor_shell.cpp
 index 7cfbb52..b886269 100644
 --- a/src/core/compositor_shell.cpp
@@ -55,11 +76,148 @@ index a2c0be0..610c896 100644
  
      std::unique_ptr<display::DisplayRuntime> m_displayRuntime;
      std::unique_ptr<display::DisplayTopologyCoordinator> m_topologyCoordinator;
+diff --git a/src/render/egl_renderer.cpp b/src/render/egl_renderer.cpp
+index 161e178..3b45ae4 100644
+--- a/src/render/egl_renderer.cpp
++++ b/src/render/egl_renderer.cpp
+@@ -133,6 +133,8 @@ void EglRenderer::resolveTextureUniforms(TextureUniforms &uniforms, const GlProg
+     uniforms.alpha = program.uniform("uAlpha");
+     uniforms.swizzle = program.uniform("uSwizzle");
+     uniforms.hasAlpha = program.uniform("uHasAlpha");
++    uniforms.crystalBackgroundOpacity = program.uniform("uCrystalBackgroundOpacity");
++    uniforms.crystalTexel = program.uniform("uCrystalTexel");
+     // The sampler always reads unit 0.
+     glUseProgram(program);
+     glUniform1i(uniforms.texture, 0);
+@@ -965,7 +967,10 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
+     glBindTexture(glTexture->target(), glTexture->name());
+     const bool hasAlpha = pixelFormatHasAlpha(glTexture->format()) && !glTexture->contentOpaque;
+     // An XRGB buffer drawn whole shades to alpha 1; blending it only costs a read.
+-    const bool opaque = !hasAlpha && (alpha >= 1 || overwriteOpaque)
++    // External textures can contain YUV video. Conservatively keep all of
++    // them opaque to the Crystal factor; they still obey client/animation alpha.
++    const float backgroundOpacity = external ? 1.0f : crystalBackgroundOpacity;
++    const bool opaque = backgroundOpacity >= 1.0f && !hasAlpha && (alpha >= 1 || overwriteOpaque)
+             && m_roundedClips.empty() && m_outlineWidth <= 0;
+     // Scaled in the blend stage with alpha kept at 1: a blur reading alpha
+     // below 1 lets the sharp backdrop through.
+@@ -986,6 +991,12 @@ void EglRenderer::drawTextureQuads(GlTexture *glTexture, const TextureQuad *quad
+         uniforms.lastHasAlpha = float(hasAlpha);
+     }
+ 
++    if (backgroundOpacity != uniforms.lastCrystalBackgroundOpacity) {
++        glUniform1f(uniforms.crystalBackgroundOpacity, backgroundOpacity);
++        uniforms.lastCrystalBackgroundOpacity = backgroundOpacity;
++    }
++    glUniform2f(uniforms.crystalTexel, 1.0f / glTexture->size().width(),
++                1.0f / glTexture->size().height());
+     const GLuint positionAttr = GlProgram::kPositionAttribute;
+     const GLuint coordAttr = GlProgram::kTexCoordAttribute;
+     glVertexAttribPointer(positionAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices);
+diff --git a/src/render/egl_renderer.h b/src/render/egl_renderer.h
+index 207f303..a361964 100644
+--- a/src/render/egl_renderer.h
++++ b/src/render/egl_renderer.h
+@@ -192,9 +192,12 @@ private:
+         GLint alpha = -1;
+         GLint swizzle = -1;
+         GLint hasAlpha = -1;
++        GLint crystalBackgroundOpacity = -1;
++        GLint crystalTexel = -1;
+         float lastAlpha = -1;
+         float lastSwizzle = -1;
+         float lastHasAlpha = -1;
++        float lastCrystalBackgroundOpacity = -1;
+     };
+     void resolveTextureUniforms(TextureUniforms &uniforms, const GlProgram &program);
+     void drawTextureMappedF(Texture *texture, const base::RectF &target, float alpha,
+diff --git a/src/render/renderer.h b/src/render/renderer.h
+index 3503511..f0a5e73 100644
+--- a/src/render/renderer.h
++++ b/src/render/renderer.h
+@@ -185,6 +185,8 @@ public:
+ 
+     // Multiplies the opacity of every surface and colour drawn.
+     float opacityScale = 1;
++    // Scoped by SurfaceNode; 1 bypasses selective background processing.
++    float crystalBackgroundOpacity = 1;
+     // An opaque texture drawn at an opacity below 1 then replaces the pixels
+     // under it, scaled, instead of blending.
+     bool overwriteOpaque = false;
+diff --git a/src/render/shaders/texture_fragment_shader.glsl b/src/render/shaders/texture_fragment_shader.glsl
+index 6730d8d..22128c6 100644
+--- a/src/render/shaders/texture_fragment_shader.glsl
++++ b/src/render/shaders/texture_fragment_shader.glsl
+@@ -4,9 +4,63 @@ uniform float uAlpha;
+ uniform float uSwizzle;
+ uniform float uHasAlpha;
+ 
++uniform float uCrystalBackgroundOpacity;
++uniform vec2 uCrystalTexel;
++
++vec3 crystalColor(vec4 texel) {
++    return texel.rgb / max(mix(1.0, texel.a, uHasAlpha), 0.0001);
++}
++
++float crystalDifference(vec3 center, vec2 offset) {
++    vec3 delta = abs(center - crystalColor(texture2D(uTexture,
++                                      vTexCoord + offset * uCrystalTexel)));
++    return max(max(delta.r, delta.g), delta.b);
++}
++
++float crystalDistance(vec3 a, vec3 b) {
++    vec3 delta = abs(a - b);
++    return max(max(delta.r, delta.g), delta.b);
++}
++
++float crystalBackgroundKey(vec3 center, vec2 position) {
++    vec4 texel = texture2D(uTexture, position);
++    vec3 key = crystalColor(texel);
++    float chroma = max(max(key.r, key.g), key.b) - min(min(key.r, key.g), key.b);
++    float variation = max(
++        crystalDistance(key, crystalColor(texture2D(uTexture, position + vec2(4.0, 2.0) * uCrystalTexel))),
++        crystalDistance(key, crystalColor(texture2D(uTexture, position - vec2(4.0, 2.0) * uCrystalTexel))));
++    float usable = step(0.01, mix(1.0, texel.a, uHasAlpha))
++                 * (1.0 - smoothstep(0.025, 0.10, chroma))
++                 * (1.0 - smoothstep(0.012, 0.055, variation));
++    return usable * (1.0 - smoothstep(0.025, 0.08, crystalDistance(center, key)));
++}
++
++float crystalBackgroundMask(vec4 texel) {
++    // Flat neutral samples near the corners estimate the background palette.
++    // Matching it also near glyphs avoids opaque halos around text. Dense
++    // texture protects greyscale media; this remains a spatial approximation.
++    vec3 center = crystalColor(texel);
++    float key = max(crystalBackgroundKey(center, vec2(0.08, 0.08)),
++                    crystalBackgroundKey(center, vec2(0.92, 0.08)));
++    key = max(key, crystalBackgroundKey(center, vec2(0.08, 0.92)));
++    key = max(key, crystalBackgroundKey(center, vec2(0.92, 0.92)));
++    float detail = smoothstep(0.055, 0.15, crystalDifference(center, vec2(2.5, 0.0)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-2.5, 0.0)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(0.0, 2.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(0.0, -2.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(7.5, 5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, -5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(7.5, -5.5)));
++    detail += smoothstep(0.055, 0.15, crystalDifference(center, vec2(-7.5, 5.5)));
++    return key * (1.0 - smoothstep(0.55, 0.80, detail / 8.0));
++}
++
+ void shade() {
+     vec4 texel = texture2D(uTexture, vTexCoord);
+     vec3 rgb = mix(texel.rgb, texel.bgr, uSwizzle);
+     float a = mix(1.0, texel.a, uHasAlpha);
+-    gl_FragColor = vec4(rgb, a) * uAlpha;
++    float opacity = 1.0;
++    if (uCrystalBackgroundOpacity < 1.0)
++        opacity = mix(1.0, uCrystalBackgroundOpacity, crystalBackgroundMask(texel));
++    gl_FragColor = vec4(rgb, a) * (uAlpha * opacity);
+ }
 diff --git a/src/scene/surface_node.cpp b/src/scene/surface_node.cpp
-index 48d8a95..5654fc6 100644
+index 48d8a95..2444971 100644
 --- a/src/scene/surface_node.cpp
 +++ b/src/scene/surface_node.cpp
-@@ -14,6 +14,30 @@ SurfaceNode::SurfaceNode(std::string name)
+@@ -14,6 +14,31 @@ SurfaceNode::SurfaceNode(std::string name)
  
  SurfaceNode::~SurfaceNode() = default;
  
@@ -74,14 +232,15 @@ index 48d8a95..5654fc6 100644
 +}
 +
 +void SurfaceNode::setForcedGlass(const base::Rect &rect, int radius,
-+                                 const render::GlassParams &glass, float opacity)
++                                 const render::GlassParams &glass, float opacity, bool backgroundOnly)
 +{
 +    if (m_forcedRect == rect && m_forcedRadius == radius && m_forcedGlass == glass
-+        && m_forcedOpacity == opacity) return;
++        && m_forcedOpacity == opacity && m_forcedBackgroundOnly == backgroundOnly) return;
 +    m_forcedRect = rect;
 +    m_forcedRadius = radius;
 +    m_forcedGlass = glass;
 +    m_forcedOpacity = opacity;
++    m_forcedBackgroundOnly = backgroundOnly;
 +    // The scene damage planner observes this revision, invalidates the backdrop
 +    // cache and damages the previous and new paint bounds, even with idle clients.
 +    notifyChanged();
@@ -90,32 +249,40 @@ index 48d8a95..5654fc6 100644
  void SurfaceNode::setTexture(std::shared_ptr<render::Texture> texture)
  {
      const bool mappingChanged = bool(m_texture) != bool(texture);
-@@ -87,13 +111,13 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -87,13 +112,20 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      if (!m_texture || absoluteGeometry.isEmpty() || (isPromotedToOverlay() && !renderer.capturing))
          return;
      if (!renderer.drawsInto(absoluteGeometry)) {
 -        if (m_alpha > 0)
-+        if (this->alpha() > 0)
++        if (contentAlpha() > 0)
              renderer.recordPresentation(m_presentationContent, absoluteGeometry);
          return;
      }
      // The wait is queued on the GPU, so composition does not block.
      renderer.waitFence(m_acquireFence);
 -    const float alpha = m_alpha * renderer.opacityScale;
-+    const float alpha = this->alpha() * renderer.opacityScale;
++    const auto *owner = forcedGlassOwner();
++    const float savedBackgroundOpacity = renderer.crystalBackgroundOpacity;
++    const bool selective = selectiveGlass();
++    renderer.crystalBackgroundOpacity = selective ? owner->m_forcedOpacity : 1.0f;
++    // alpha() remains the conservative opacity for occlusion and scanout.
++    // In selective mode the shader applies the Crystal factor per pixel;
++    // client opacity and animation opacity still affect the whole surface.
++    const float alpha = contentAlpha() * renderer.opacityScale;
      if (m_contentShape) {
          const auto region = *m_contentShape & base::Region(base::Rect(base::Point(), absoluteGeometry.size()));
          for (const auto &rect : region) {
-@@ -104,7 +128,7 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
+@@ -104,7 +136,8 @@ void SurfaceNode::paint(render::Renderer &renderer, const base::Rect &absoluteGe
      } else {
          renderer.drawTextureMapped(m_texture.get(), absoluteGeometry, alpha, m_textureMapping);
      }
 -    if (m_alpha > 0)
-+    if (this->alpha() > 0)
++    renderer.crystalBackgroundOpacity = savedBackgroundOpacity;
++    if (contentAlpha() > 0)
          renderer.recordPresentation(m_presentationContent, absoluteGeometry);
  }
  
-@@ -115,8 +139,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
+@@ -115,8 +148,8 @@ void SurfaceNode::paintBackdrop(render::Renderer &renderer, const base::Rect &ab
          return;
      if (!renderer.drawsInto(absoluteGeometry) || !hasBackgroundBlur() || renderer.suppressBackgroundBlur)
          return;
@@ -127,18 +294,22 @@ index 48d8a95..5654fc6 100644
  }
  
 diff --git a/src/scene/surface_node.h b/src/scene/surface_node.h
-index 4e3b7c8..e5cf31a 100644
+index 4e3b7c8..a403fd9 100644
 --- a/src/scene/surface_node.h
 +++ b/src/scene/surface_node.h
-@@ -58,20 +58,24 @@ public:
+@@ -58,20 +58,28 @@ public:
      void setBackgroundBlur(const base::Rect &rect, int radius, const render::GlassParams &glass = {},
                             const ui::Path &shape = {});
  
 -    bool hasBackgroundBlur() const { return !m_blurRect.isEmpty(); }
 +    void setForcedGlass(const base::Rect &rect, int radius, const render::GlassParams &glass,
-+                        float opacity);
++                        float opacity, bool backgroundOnly = false);
 +    bool forcedGlass() const { return !m_forcedRect.isEmpty(); }
 +    const SurfaceNode *forcedGlassOwner() const;
++    bool selectiveGlass() const {
++        const auto *owner = forcedGlassOwner();
++        return owner && owner->m_forcedBackgroundOnly;
++    }
 +    bool hasBackgroundBlur() const { return !backgroundBlurRect().isEmpty(); }
      bool readsBackgroundBlur() const
      {
@@ -162,7 +333,7 @@ index 4e3b7c8..e5cf31a 100644
      bool readsSubsurfaceBlur() const
      {
          return hasSubsurfaceBlur() && !render::usesOpaqueBackdrop(m_subsurfaceBlurFill);
-@@ -86,7 +90,10 @@ public:
+@@ -86,7 +94,13 @@ public:
      void setHiddenWithWindow(bool hidden) { m_hiddenWithWindow = hidden; }
      bool isHiddenWithWindow() const { return m_hiddenWithWindow; }
  
@@ -171,10 +342,13 @@ index 4e3b7c8..e5cf31a 100644
 +        const auto *owner = forcedGlassOwner();
 +        return m_alpha * (owner ? owner->m_forcedOpacity : 1.0f);
 +    }
++
++    // Maximum visible content opacity; alpha() is the minimum used for occlusion.
++    float contentAlpha() const { return selectiveGlass() ? m_alpha : alpha(); }
  
      void setAlpha(float alpha)
      {
-@@ -101,7 +108,7 @@ public:
+@@ -101,7 +115,7 @@ public:
  
      void setScanoutBuffer(std::shared_ptr<render::ScanoutBuffer> buffer);
  
@@ -183,7 +357,7 @@ index 4e3b7c8..e5cf31a 100644
  
      void setContentShape(std::optional<base::Region> shape)
      {
-@@ -124,7 +131,7 @@ public:
+@@ -124,7 +138,7 @@ public:
      {
          if (!m_texture)
              return Content::None;
@@ -192,7 +366,7 @@ index 4e3b7c8..e5cf31a 100644
                                                                       : Content::Translucent;
      }
  
-@@ -136,6 +143,11 @@ protected:
+@@ -136,6 +150,12 @@ protected:
      void paintOverChildrenBelow(render::Renderer &renderer, const base::Rect &absoluteGeometry) const override;
  
  private:
@@ -201,9 +375,23 @@ index 4e3b7c8..e5cf31a 100644
 +    render::GlassParams m_forcedGlass;
 +    ui::Path m_forcedShape;
 +    float m_forcedOpacity = 1;
++    bool m_forcedBackgroundOnly = false;
      base::Rect m_subsurfaceBlurRect;
      int m_subsurfaceBlurRadius = 0;
      ui::Path m_subsurfaceBlurShape;
+diff --git a/src/scene/window_animation_render.cpp b/src/scene/window_animation_render.cpp
+index 2642543..d36fba8 100644
+--- a/src/scene/window_animation_render.cpp
++++ b/src/scene/window_animation_render.cpp
+@@ -43,7 +43,7 @@ void recordPresentation(render::Renderer &renderer, const Node &node)
+     if (!node.isVisible())
+         return;
+     if (const auto *surface = dynamic_cast<const SurfaceNode *>(&node);
+-        surface && surface->texture() && surface->alpha() > 0
++        surface && surface->texture() && surface->contentAlpha() > 0
+         && !node.absoluteGeometry().isEmpty())
+         renderer.recordPresentation(surface->presentationContent(), node.absoluteGeometry());
+     for (const Node *child : node.children())
 diff --git a/src/wm/window.cpp b/src/wm/window.cpp
 index f7b9ad3..e9f7cc1 100644
 --- a/src/wm/window.cpp
@@ -225,7 +413,7 @@ index f7b9ad3..e9f7cc1 100644
      m_rootSurface = nullptr;
      m_manager->destroyWindow(this);
 diff --git a/src/wm/window_visual_controller.cpp b/src/wm/window_visual_controller.cpp
-index 7e1f913..6f7d894 100644
+index 7e1f913..6727032 100644
 --- a/src/wm/window_visual_controller.cpp
 +++ b/src/wm/window_visual_controller.cpp
 @@ -7,6 +7,8 @@
@@ -278,7 +466,7 @@ index 7e1f913..6f7d894 100644
      window->addObserver(this);
      update();
  }
-@@ -124,6 +135,12 @@ WindowVisualController::~WindowVisualController()
+@@ -124,6 +135,13 @@ WindowVisualController::~WindowVisualController()
  
  void WindowVisualController::update()
  {
@@ -286,7 +474,8 @@ index 7e1f913..6f7d894 100644
 +        auto &settings = crystal::Settings::instance();
 +        surface->node()->setForcedGlass(crystalEligible(*m_window)
 +                ? base::Rect(surface->contentSize()) : base::Rect(),
-+                settings.radius(), settings.glass(), settings.opacity());
++                settings.radius(), settings.glass(), settings.opacity(),
++                settings.values()["backgroundOnly"].toBool());
 +    }
      if (m_node)
          m_node->setState(evaluate(*m_window, m_window->manager()->visualStyle()));

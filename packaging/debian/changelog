@@ -1,3 +1,10 @@
+cutefish-compositor (1.0-1+crystalglass.3) unstable; urgency=medium
+
+  * Add optional selective background transparency with conservative media protection.
+  * Keep client and animation opacity, damage and surface classification consistent.
+
+ -- Webtop Cutefish maintainers <maintainers@localhost>  Sun, 29 Nov 2026 19:00:00 +0100
+
 cutefish-compositor (1.0-1+crystalglass.2) unstable; urgency=medium
 
   * Give the settings header a full-width input area so close and minimize work.
