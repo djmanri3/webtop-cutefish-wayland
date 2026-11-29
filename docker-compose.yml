@@ -13,6 +13,7 @@ services:
       TZ: ${TZ:-Europe/Madrid}
       PASSWORD: ""
       SELKIES_ENABLE_BASIC_AUTH: "false"
+      SELKIES_APP_WAYLAND_DISPLAY: "cutefish-0"
       SELKIES_FRAMERATE: "60-60"
       SELKIES_MANUAL_RESOLUTION: "false"
       SELKIES_MANUAL_WIDTH: "0"

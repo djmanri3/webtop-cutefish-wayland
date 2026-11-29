@@ -86,9 +86,9 @@ La configuración se guarda como JSON en `$XDG_CONFIG_HOME/cutefish/crystal-glas
 
 ### Compilación y paquetes
 
-Se conserva la base `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`, fijada mediante su digest. La etapa `builder` obtiene el commit completo `1c0a07717e147d625dcd5cc7014a6af329006dcd`, comprueba y aplica `remote.patch` y después `crystal-glass.patch`. El código independiente de `crystal-glass/` se copia junto al compositor. `packaging/debian/` adapta el empaquetado oficial de Cutefish (reglas debhelper, dependencias y copyright) para incluir en **un único paquete** el compositor, la aplicación, icono, entrada del lanzador e interfaz D-Bus.
+Se conserva la base `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`, fijada mediante su digest. La etapa `builder` obtiene el commit completo `1c0a07717e147d625dcd5cc7014a6af329006dcd`, comprueba y aplica `remote.patch` y después `crystal-glass.patch` y `clipboard-broker.patch`. El código independiente de `crystal-glass/` se copia junto al compositor. `packaging/debian/` adapta el empaquetado oficial de Cutefish (reglas debhelper, dependencias y copyright) para incluir en **un único paquete** el compositor, la aplicación, icono, entrada del lanzador e interfaz D-Bus.
 
-El nombre interno continúa siendo `cutefish-compositor`, versión `1.0-1+crystalglass.7`, superior a `1.0-1` y a la versión nightly `1.0~git…` del commit. `dh_shlibdeps` calcula las dependencias reales de los ejecutables. El Dockerfile instala el DEB con APT para resolverlas, en lugar de sobrescribir a mano el binario de un paquete instalado. Las herramientas y cabeceras añadidas para compilar están en la etapa builder, de la que sólo se copian los paquetes a la imagen final. También se retiran de la etapa final GCC, G++, Make y CMake que ya venían en la base; se conservan sus bibliotecas de ejecución y el preprocesador requerido por utilidades existentes. Se conservan la sesión, servicios s6, variables, Pixelflux, Selkies y recursos del compositor, incluidas sus traducciones (compiladas con `gettext`).
+El nombre interno continúa siendo `cutefish-compositor`, versión `1.0-1+crystalglass.8`, superior a `1.0-1` y a la versión nightly `1.0~git…` del commit. `dh_shlibdeps` calcula las dependencias reales de los ejecutables. El Dockerfile instala el DEB con APT para resolverlas, en lugar de sobrescribir a mano el binario de un paquete instalado. Las herramientas y cabeceras añadidas para compilar están en la etapa builder, de la que sólo se copian los paquetes a la imagen final. También se retiran de la etapa final GCC, G++, Make y CMake que ya venían en la base; se conservan sus bibliotecas de ejecución y el preprocesador requerido por utilidades existentes. Se conservan la sesión, servicios s6, variables, Pixelflux, Selkies y recursos del compositor, incluidas sus traducciones (compiladas con `gettext`).
 
 ```bash
 # Imagen completa para la arquitectura del anfitrión
@@ -116,6 +116,7 @@ cd /tmp/crystal-compositor
 git checkout --detach 1c0a07717e147d625dcd5cc7014a6af329006dcd
 git apply "$TASK_REPO/patches/remote.patch"
 git apply "$TASK_REPO/patches/crystal-glass.patch"
+git apply "$TASK_REPO/patches/clipboard-broker.patch"
 cp -a "$TASK_REPO/crystal-glass" .
 cp -a "$TASK_REPO/packaging/debian" .
 DEB_BUILD_OPTIONS="parallel=4 nocheck" dpkg-buildpackage --build=binary --no-sign
@@ -149,7 +150,7 @@ Validación realizada en **linux/amd64**: compilación completa del compositor y
 
 | Archivo | Función |
 | --- | --- |
-| `Dockerfile` | Construye la imagen por etapas: instala Cutefish sobre la base Selkies, descarga la revisión fijada de su compositor, aplica primero `remote.patch` y después `crystal-glass.patch`, genera el paquete DEB y lo instala en la imagen final con Chromium. |
+| `Dockerfile` | Construye la imagen por etapas: instala Cutefish sobre la base Selkies, descarga la revisión fijada de su compositor, aplica primero `remote.patch` y después `crystal-glass.patch` y `clipboard-broker.patch`, genera el paquete DEB y lo instala en la imagen final con Chromium. |
 | `docker-compose.yml` | Define el servicio, la construcción de la imagen, el puerto HTTPS, el acceso desde la red sin contraseña, la resolución automática, el volumen persistente y la política de reinicio. |
 | `.env.example` | Plantilla opcional con dirección de escucha, puerto, zona horaria, UID/GID y número de tareas de compilación. |
 | `.env` | Configuración local que Docker Compose lee automáticamente para sustituir los valores de la plantilla. No se incluye en Git ni se envía a la construcción de la imagen. |
@@ -175,6 +176,7 @@ Validación realizada en **linux/amd64**: compilación completa del compositor y
 | Archivo | Función |
 | --- | --- |
 | `crystal-glass.patch` | Integra el material configurable en `SurfaceNode`, su clasificación, transparencia y renderizado; actualiza las ventanas mediante el controlador visual y publica el servicio D-Bus. Resuelve PipeWire y SPA mediante objetivos importados de pkg-config. |
+| `clipboard-broker.patch` | Autoriza al proceso Selkies del mismo usuario para gestionar el portapapeles Wayland de Cutefish en modo Webtop. Comprueba el intérprete y la ruta del lanzador; no autoriza cualquier programa Python. |
 | `remote.patch` | Parche de código fuente aplicado con `git apply` antes de compilar Cutefish. Añade la salida Wayland anidada hacia Pixelflux, renderizado EGL sin monitor físico, buffers compartidos, entrada de teclado y ratón, importación del mapa de teclas y cambios de resolución del escritorio. También ajusta CMake y la publicación de la configuración de pantalla para integrar esas funciones. |
 
 El parche contiene las diferencias respecto al código original, incluidos los archivos nuevos `src/core/remote_desktop.cpp`, `src/core/remote_desktop.h` y `src/core/remote_scroll.h`. No es un programa que se ejecute por separado: sus cambios quedan integrados en el binario `cutefish-compositor` de la imagen. La configuración de Chromium se encuentra en `docker/chromium-flags`.
@@ -196,6 +198,7 @@ El parche contiene las diferencias respecto al código original, incluidos los a
 | `scroll-integration.py` | Abre un Chromium temporal y envía pasos de rueda mediante el WebSocket de Selkies. Comprueba los eventos recibidos, la distancia de los pasos, el desplazamiento horizontal, la ausencia de movimiento residual y que 12 píxeles de scroll preciso lleguen como 12, no como 144. Con `--proot` prueba Chrome PA. |
 | `scroll-events.py` | Extrae del parche el adaptador de scroll real y lo prueba con un compilador C++20: orden de eventos, pasos normales, fracciones de rueda de alta resolución, ejes simultáneos y fin del gesto. No necesita un contenedor en marcha. |
 | `wayland-size.c` | Cliente pequeño del protocolo Wayland que consulta el modo actual de `wl_output`. Se compila como `.work/wayland-size` y se copia al contenedor para que la prueba de resolución pueda verificar lo que ven las aplicaciones. |
+| `clipboard-integration.py` | Envía texto sintético Unicode con saltos de línea por el WebSocket de Selkies y envía Ctrl+V por Selkies para comprobar el pegado nativo en Chromium; con `--proot`, en Chrome PA. Usa un perfil temporal y lo elimina al finalizar. |
 | `chromium-smoke.py` | Prueba ejecutada dentro del contenedor: abre Chromium gráfico con un perfil temporal, comprueba los argumentos automáticos y verifica que una página se renderiza en Wayland. Con `--proot` verifica Chrome PA mediante `selkies-proot run chrome`. Cierra la instancia de prueba y elimina su perfil al terminar. |
 | `crystal-glass-dbus.py` | Comprueba el servicio, validación, persistencia y reinicio de procesos; ejecuta las pruebas C++ de política de ventanas y píxeles EGL con HOME y bus privados. |
 | `render-stats.py` | Consulta por D-Bus cinco muestras de la frecuencia real de renderizado del compositor, para compararla con el objetivo de 60 FPS. |
@@ -263,7 +266,7 @@ Edita `.env` antes de ejecutar `docker compose up -d`:
 - Renderizado por software por defecto, sin GPU, dispositivos del host ni `privileged`.
 - Aplicaciones incluidas: Chromium, archivos, ajustes, terminal, calculadora, editor, vista previa y monitor del sistema.
 - Xwayland sólo se utiliza para aplicaciones antiguas dentro de Cutefish; la salida hacia Webtop es Wayland.
-- El audio usa el servidor PulseAudio de la base de Webtop. El portapapeles entre navegador y la sesión Wayland interna todavía no está conectado.
+- El audio usa el servidor PulseAudio de la base de Webtop. El portapapeles usa el mecanismo nativo de Selkies hacia `cutefish-0`, configurado mediante `SELKIES_APP_WAYLAND_DISPLAY` en Dockerfile y Compose. Cutefish autoriza únicamente al broker Selkies en modo Webtop. Para copiar desde la máquina real, permite el acceso al portapapeles si el navegador lo solicita; también puedes usar la herramienta de portapapeles de Selkies.
 - Las funciones que requieren hardware físico, logind o un sistema completo (suspender el host, gestionar discos, Bluetooth, etc.) no equivalen a una instalación de Cutefish en una máquina física.
 - Base Selkies y revisión del compositor fijadas en `Dockerfile`. Los paquetes APT de Cutefish son del canal `trixie-nightly`, por lo que sus versiones pueden variar entre reconstrucciones.
 
@@ -359,4 +362,15 @@ La misma prueba de scroll puede ejecutarse con Chrome PA ya instalado:
 docker compose exec -T -u abc \
   -e XDG_RUNTIME_DIR=/config/.XDG -e WAYLAND_DISPLAY=cutefish-0 \
   cutefish /lsiopy/bin/python3 - --proot < tests/scroll-integration.py
+```
+
+Para comprobar el portapapeles desde Selkies hasta una aplicación Wayland real:
+
+```bash
+docker compose exec -T -u abc -e XDG_RUNTIME_DIR=/config/.XDG -e WAYLAND_DISPLAY=cutefish-0 \
+  cutefish /lsiopy/bin/python3 - < tests/clipboard-integration.py
+
+# La misma comprobación en Chrome PA:
+docker compose exec -T -u abc -e XDG_RUNTIME_DIR=/config/.XDG -e WAYLAND_DISPLAY=cutefish-0 \
+  cutefish /lsiopy/bin/python3 - --proot < tests/clipboard-integration.py
 ```

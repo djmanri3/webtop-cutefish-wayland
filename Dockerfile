@@ -34,6 +34,7 @@ COPY scripts/build-packages.sh /usr/local/bin/build-packages
 COPY scripts/verify-package.sh /usr/local/bin/verify-package
 RUN git apply --check /patches/remote.patch && git apply /patches/remote.patch \
     && git apply --check /patches/crystal-glass.patch && git apply /patches/crystal-glass.patch \
+    && git apply --check /patches/clipboard-broker.patch && git apply /patches/clipboard-broker.patch \
     && BUILD_JOBS="${BUILD_JOBS}" build-packages
 
 # Export with: docker build --target packages --output type=local,dest=dist .
@@ -56,6 +57,6 @@ COPY --chmod=755 docker/selkies-proot /usr/local/bin/selkies-proot
 ENV TITLE="Cutefish Webtop" LANG=es_ES.UTF-8 \
     PIXELFLUX_WAYLAND=true CUTEFISH_HOST_WAYLAND=wayland-1 \
     LIBGL_ALWAYS_SOFTWARE=1 SELKIES_DESKTOP=false \
-    SELKIES_MANUAL_RESOLUTION=false
+    SELKIES_MANUAL_RESOLUTION=false SELKIES_APP_WAYLAND_DISPLAY=cutefish-0
 # The base image owns ENTRYPOINT (/init), auth, audio, ports 3000/3001 and /config.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=3 CMD ["/usr/local/bin/cutefish-healthcheck"]
