@@ -86,9 +86,12 @@ La configuración se guarda como JSON en `$XDG_CONFIG_HOME/cutefish/crystal-glas
 
 ### Compilación y paquetes
 
-Se conserva la base `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`, fijada mediante su digest. La etapa `builder` obtiene el commit completo `1c0a07717e147d625dcd5cc7014a6af329006dcd`, comprueba y aplica `remote.patch` y después `crystal-glass.patch` y `clipboard-broker.patch`. El código independiente de `crystal-glass/` se copia junto al compositor. `packaging/debian/` adapta el empaquetado oficial de Cutefish (reglas debhelper, dependencias y copyright) para incluir en **un único paquete** el compositor, la aplicación, icono, entrada del lanzador e interfaz D-Bus.
+La imagen usa BuildKit y la base Selkies de Debian 13 fijada por digest. La etapa `packages` selecciona los paquetes según la arquitectura de destino.
 
-El nombre interno continúa siendo `cutefish-compositor`, versión `1.0-1+crystalglass.8`, superior a `1.0-1` y a la versión nightly `1.0~git…` del commit. `dh_shlibdeps` calcula las dependencias reales de los ejecutables. El Dockerfile instala el DEB con APT para resolverlas, en lugar de sobrescribir a mano el binario de un paquete instalado. Las herramientas y cabeceras añadidas para compilar están en la etapa builder, de la que sólo se copian los paquetes a la imagen final. También se retiran de la etapa final GCC, G++, Make y CMake que ya venían en la base; se conservan sus bibliotecas de ejecución y el preprocesador requerido por utilidades existentes. Se conservan la sesión, servicios s6, variables, Pixelflux, Selkies y recursos del compositor, incluidas sus traducciones (compiladas con `gettext`).
+- **linux/amd64** descarga [Cutefish Compositor v1.0-crystalglass.23](https://github.com/djmanri3/cutefish-compositor/releases/tag/v1.0-crystalglass.23) y [Cutefish Settings v1.0-display1](https://github.com/djmanri3/cutefish-settings/releases/tag/v1.0-display1), con organización de pantallas mediante arrastre. BuildKit verifica el SHA-256 de cada DEB. Para actualizar una versión, cambia su URL, el nombre de destino y la suma en `packages-amd64`.
+- **linux/arm64** conserva la compilación del compositor `1.0-1+crystalglass.8` desde `COMPOSITOR_REF` con los parches locales y usa Ajustes de `trixie-nightly`. Las dos publicaciones anteriores solo ofrecen binarios AMD64.
+
+APT instala los DEB junto con el escritorio y resuelve sus dependencias. La construcción comprueba que las versiones instaladas coincidan con los paquetes seleccionados. Los DEB se montan temporalmente durante la instalación.
 
 ```bash
 # Imagen completa para la arquitectura del anfitrión
@@ -99,6 +102,8 @@ docker build --target packages --output type=local,dest=dist .
 dpkg-deb --info dist/cutefish-compositor_*.deb
 dpkg-deb --contents dist/cutefish-compositor_*.deb
 scripts/verify-package.sh dist/cutefish-compositor_*.deb
+# Solo en AMD64
+dpkg-deb --info dist/cutefish-settings_*.deb
 
 # Publicación multiarch (requiere un builder con ambas arquitecturas o QEMU)
 docker buildx build --platform linux/amd64,linux/arm64 \
@@ -233,7 +238,7 @@ Navegador ← HTTPS / Selkies → Pixelflux (Wayland)
 
 La transmisión usa **Selkies, sin VNC ni noVNC**. Cutefish se ejecuta como compositor Wayland anidado en el compositor de Pixelflux, igual que la base ejecuta otros compositores anidados. El parche `patches/remote.patch` añade una salida Wayland a Cutefish: renderiza el escritorio con EGL, entrega dos buffers compartidos al compositor de Webtop y recibe teclado y ratón a través del protocolo Wayland. No necesita un monitor ni acceso a los dispositivos del host.
 
-El modo `--no-drm` original de Cutefish sólo simula salidas para pruebas; por eso no basta con cambiar el comando de arranque de Webtop. Se recompila su compositor para añadir la salida anidada y Crystal Glass, y se compila su aplicación nativa de ajustes; las aplicaciones y bibliotecas proceden del repositorio APT firmado de Cutefish para Debian 13.
+El compositor de Webtop incluye la salida anidada para Pixelflux, Crystal Glass y su aplicación de ajustes. El resto del escritorio se instala desde los repositorios firmados de Cutefish y Debian 13.
 
 ### Rueda del ratón y panel táctil
 
@@ -253,7 +258,7 @@ Edita `.env` antes de ejecutar `docker compose up -d`:
 | `WEBTOP_PORT` | `3001` | Puerto HTTPS del host |
 | `PUID`, `PGID` | `1000` | Identidad para los archivos del perfil |
 | `TZ` | `Europe/Madrid` | Zona horaria |
-| `BUILD_JOBS` | `4` | Paralelismo al compilar |
+| `BUILD_JOBS` | `4` | Paralelismo al compilar en ARM64 |
 
 `docker-compose.yml` desactiva explícitamente la autenticación (`PASSWORD` vacía y `SELKIES_ENABLE_BASIC_AUTH=false`). Para limitar el acceso al propio host, configura `WEBTOP_BIND=127.0.0.1`. Los equipos de la red comparten la misma sesión y el mismo perfil.
 
